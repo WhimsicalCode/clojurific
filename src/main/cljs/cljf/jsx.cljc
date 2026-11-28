@@ -262,8 +262,8 @@
   JSX.IntrinsicElements the check types tags' props with (CljfJsxRuntimes,
   cljf.esm.ts-check): its :jsx-import-source's (a relative one by its
   absolute path), else the build's. :any for a runtime the check can't
-  import: a ClojureScript namespace, a build's relative one. nil without
-  :ts-check, and self-hosted."
+  import: a ClojureScript namespace, a classpath-relative one (\"/my/rt\"),
+  a build's relative one. nil without :ts-check, and self-hosted."
   [env]
   #?(:clj
      (let [options (some-> (resolve 'cljs.env/*compiler*) deref deref :options)]
@@ -272,7 +272,7 @@
                m   (str (or own ((resolve 'cljs.analyzer/jsx-runtime) (:jsx-import-source options))))
                file (some-> (resolve 'cljs.analyzer/*cljs-file*) deref)]
            (cond
-             (symbol? own) :any
+             (or (symbol? own) (string/starts-with? m "/")) :any
              (not (or (string/starts-with? m "./") (string/starts-with? m "../"))) m
              (and own file) (.getCanonicalPath (java.io.File. (.getParentFile (.getAbsoluteFile (java.io.File. (str file)))) m))
              :else :any))))))

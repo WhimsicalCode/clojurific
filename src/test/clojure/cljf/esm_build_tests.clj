@@ -1437,7 +1437,7 @@
           src      (doto (io/file dir "src") .mkdirs)
           ms       (- (System/currentTimeMillis) 60000)
           sources  (into {} [(write-source! src 'test.jsx
-                               "(ns test.jsx (:require [\"my-ui\" :refer [Button Gen Cls]] [test.rel] [test.nojsx]))
+                               "(ns test.jsx (:require [\"my-ui\" :refer [Button Gen Cls Poly]] [test.rel] [test.nojsx]))
                                 (defn Mine [props] (.-x props))
                                 (defn ok [f r]
                                   [#x [:div.a {:onClick f :data-wc \"x\" :aria-busy true :hx-get \"/x\"} \"hi\" [:span]]
@@ -1445,7 +1445,7 @@
                                    #x [Mine {:anything 1}]
                                    #x [:<> [:my-el {:foo 1}]]
                                    #x [Gen {:items #js [1] :render (fn [v] (.toFixed v))}]
-                                   #x [Cls {:ref r}]])
+                                   #x [Cls {:ref r}] #x [Poly {:component \"a\" :href \"/x\"}]])
                                 (defn bad [f]
                                   [#x [:div {:onClik f}]
                                    #x [:div {:onClick \"x\"}]
@@ -1482,7 +1482,9 @@
           _        (spit (io/file ts "my-ui.ts")
                      (str "export function Button(props: {label: string; onPress?: (e: MouseEvent) => void}): any { return null; }\n"
                           "export function Gen<V>(props: {items: V[]; render: (v: V) => string}): any { return null; }\n"
-                          "export class Cls { constructor(props: {label: string}) {} }\n"))
+                          "export class Cls { constructor(props: {label: string}) {} }\n"
+                          ;; a polymorphic component, as MUI's
+                          "export declare const Poly: {<C extends string>(props: {component: C; href?: string}): any; (props: {label: string}): any};\n"))
           _        (spit (io/file ts "tsconfig.json")
                      (str "{\"compilerOptions\": {\"paths\": {\"my-ui\": [\"./my-ui.ts\"],"
                           " \"react/jsx-runtime\": [\"./jsx-runtime.d.ts\"], \"nojsx/jsx-runtime\": [\"./nojsx-runtime.d.ts\"]}}}"))
@@ -1496,7 +1498,7 @@
                     :ts-check {:tsc test-tsc :tsconfig (str (io/file ts "tsconfig.json"))}}))
       (testing "#x literals' props are checked as JSX's: a tag's against the runtime's intrinsic elements (hyphenated
                 attributes go anywhere, a misspelled tag fails), a function component's against its props (a generic
-                one's inferred); ClojureScript and class components and custom elements aren't, nor are tags of a
+                one's inferred); ClojureScript, class and overloaded components and custom elements aren't, nor are tags of a
                 runtime without JSX types; a namespace's relative runtime is its source's"
         (is (= [["test_jsx.cljs" 11 "TS2353"] ["test_jsx.cljs" 12 "TS2322"] ["test_jsx.cljs" 13 "TS2769"]
                 ["test_jsx.cljs" 14 "TS2769"] ["test_jsx.cljs" 15 "TS2769"] ["test_jsx.cljs" 16 "TS2345"]

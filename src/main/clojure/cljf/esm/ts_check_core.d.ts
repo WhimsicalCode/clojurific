@@ -317,6 +317,12 @@ type JsxTagProps<I, T> =
   string extends T ? any :
   T extends `${string}-${string}` ? any :
   never;
+// whether function type T has more than one call signature: matched
+// against two, a single one's are the same
+type Overloaded<T> =
+  T extends { (...args: infer A): any; (...args: infer B): any }
+    ? ([A] extends [B] ? ([B] extends [A] ? false : true) : true)
+    : false;
 
 declare global {
   // the hot reload code a watch's output has (:esm-hmr), which Vite provides
@@ -329,9 +335,10 @@ declare global {
   type CljfJsxTag<I> = <const T extends string>(type: T, props: JsxTagProps<I, T>, key?: any) => any;
   interface CljfJsxComponent {
     // a ClojureScript value (any), a class component (its props aren't
-    // checked: JSX's are its defaultProps' and ref's too) or another
-    // non-function's: any
-    <T extends object | string>(type: T, props: T extends (...args: any[]) => any ? never : any, key?: any): any;
+    // checked: JSX's are its defaultProps' and ref's too), an overloaded
+    // function (polymorphic components: inference takes the last signature,
+    // where JSX tries each) or another non-function's: any
+    <T extends object | string>(type: T, props: T extends (...args: any[]) => any ? (Overloaded<T> extends true ? any : never) : any, key?: any): any;
     // a function component's of its first parameter, inferred from the props
     // too, for a generic component's
     <P extends object>(type: (props: P, ...rest: any[]) => any, props: P & HyphenatedAttributes, key?: any): any;
