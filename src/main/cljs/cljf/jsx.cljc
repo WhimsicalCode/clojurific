@@ -257,6 +257,18 @@
     (let [props (walk props)]
       [props @bindings])))
 
+(defn- ts-check-runtime
+  "With :ts-check, the JSX runtime module of the namespace of env, whose
+  JSX.IntrinsicElements the check types the runtime's calls with (CljfJsx,
+  cljf/esm/ts_check_core.d.ts): its :jsx-import-source's, else the build's.
+  nil without :ts-check, and self-hosted."
+  [env]
+  #?(:clj
+     (let [options (some-> (resolve 'cljs.env/*compiler*) deref deref :options)]
+       (when (:ts-check options)
+         (or (get-in env [:ns :requires 'cljf-jsx-runtime])
+             ((resolve 'cljs.analyzer/jsx-runtime) (:jsx-import-source options)))))))
+
 (defn element
   "The code calling the JSX runtime for hiccup form [tag props? & children]:
   [js*-template args bindings], bindings to bind around it."
@@ -290,7 +302,11 @@
                                            (vec (mapcat second cs))])]]))
         [pt pargs] (js-obj-code entries)
         [kt kargs] (key-code env props (runtime-spreads env props))]
-    [(str "~{}(~{}, " pt (when kt (str ", " kt)) ")")
+    [(str (if-let [m (ts-check-runtime env)]
+            ;; :ts-check's props check, as of JSX
+            (str "(/** @type {CljfJsx<import(" (pr-str (str m)) ").JSX.IntrinsicElements>} */ (~{}))")
+            "~{}")
+          "(~{}, " pt (when kt (str ", " kt)) ")")
      (vec (concat [(rt (if (< 1 (count children)) 'jsxs 'jsx)) type]
                   pargs
                   kargs))

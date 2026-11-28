@@ -306,9 +306,25 @@ export type Core = {
   [k: string]: any;
 };
 
-// the hot reload code a watch's output has (:esm-hmr), which Vite provides
+// the props of a #x literal's element of type T, as TypeScript checks JSX's:
+// a tag's of the runtime's JSX.IntrinsicElements I (any for a custom
+// element), a component's of its first parameter, any for a ClojureScript
+// value's (any) or another type's. data-* attributes go on any element, as
+// JSX's hyphenated attributes do.
+type DataAttributes = { [k: `data-${string}`]: any };
+type JsxProps<I, T> =
+  0 extends (1 & T) ? any :
+  T extends string ? (T extends keyof I ? I[T] & DataAttributes : any) :
+  T extends (props: infer P, ...rest: any[]) => any ? P & DataAttributes :
+  T extends abstract new (props: infer P, ...rest: any[]) => any ? P & DataAttributes :
+  any;
+
 declare global {
+  // the hot reload code a watch's output has (:esm-hmr), which Vite provides
   interface ImportMeta { hot?: any }
+  // a #x literal's call of its JSX runtime's jsx or jsxs (cljf.jsx/x casts
+  // it), I the runtime's JSX.IntrinsicElements
+  type CljfJsx<I> = <const T>(type: T, props: JsxProps<I, T>, key?: any) => any;
 }
 
 // cljs.core.constants of :optimize-constants: cst$kw$… and cst$sym$…
