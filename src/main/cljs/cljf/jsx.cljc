@@ -259,15 +259,23 @@
 
 (defn- ts-check-runtime
   "With :ts-check, the JSX runtime module of the namespace of env, whose
-  JSX.IntrinsicElements the check types the runtime's calls with (CljfJsx,
-  cljf/esm/ts_check_core.d.ts): its :jsx-import-source's, else the build's.
-  nil without :ts-check, and self-hosted."
+  JSX.IntrinsicElements the check types tags' props with (CljfJsxRuntimes,
+  cljf.esm.ts-check): its :jsx-import-source's (a relative one by its
+  absolute path), else the build's. :any for a runtime the check can't
+  import: a ClojureScript namespace, a build's relative one. nil without
+  :ts-check, and self-hosted."
   [env]
   #?(:clj
      (let [options (some-> (resolve 'cljs.env/*compiler*) deref deref :options)]
        (when (:ts-check options)
-         (or (get-in env [:ns :requires 'cljf-jsx-runtime])
-             ((resolve 'cljs.analyzer/jsx-runtime) (:jsx-import-source options)))))))
+         (let [own (get-in env [:ns :requires 'cljf-jsx-runtime])
+               m   (str (or own ((resolve 'cljs.analyzer/jsx-runtime) (:jsx-import-source options))))
+               file (some-> (resolve 'cljs.analyzer/*cljs-file*) deref)]
+           (cond
+             (symbol? own) :any
+             (not (or (string/starts-with? m "./") (string/starts-with? m "../"))) m
+             (and own file) (.getCanonicalPath (java.io.File. (.getParentFile (.getAbsoluteFile (java.io.File. (str file)))) m))
+             :else :any))))))
 
 (defn element
   "The code calling the JSX runtime for hiccup form [tag props? & children]:
@@ -304,7 +312,12 @@
         [kt kargs] (key-code env props (runtime-spreads env props))]
     [(str (if-let [m (ts-check-runtime env)]
             ;; :ts-check's props check, as of JSX
-            (str "(/** @type {CljfJsx<import(" (pr-str (str m)) ").JSX.IntrinsicElements>} */ (~{}))")
+            (str "(/** @type {"
+                 (cond
+                   (not (string? type)) "CljfJsxComponent"
+                   (= :any m) "CljfJsxTag<any>"
+                   :else (str "CljfJsxTag<CljfJsxRuntimes[" (pr-str m) "]>"))
+                 "} */ (~{}))")
             "~{}")
           "(~{}, " pt (when kt (str ", " kt)) ")")
      (vec (concat [(rt (if (< 1 (count children)) 'jsxs 'jsx)) type]

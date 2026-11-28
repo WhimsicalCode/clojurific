@@ -166,6 +166,21 @@
                                                   (io/copy m (io/file (str (.getPath copy) ".map")))))
                                               [(canonical copy) {:ns ns :js js :source-file source-file}])))))
                                 own)
+                      ;; the JSX.IntrinsicElements of the runtimes the copies'
+                      ;; #x literals call (cljf.jsx), any for one without
+                      ;; (no types, or types that don't export JSX)
+                      runtimes (io/file root "jsx-runtimes.d.ts")
+                      _        (spit runtimes
+                                 (->> (keys checked)
+                                      (mapcat #(map second (re-seq #"CljfJsxRuntimes\[(\"[^\"]*\")\]" (slurp %))))
+                                      (into (sorted-set))
+                                      (map-indexed (fn [i m]
+                                                     [(str "// @ts-ignore\nimport type { JSX as R" i " } from " m ";\n")
+                                                      (str "    " m ": R" i ".IntrinsicElements;\n")]))
+                                      (#(str (string/join (map first %))
+                                             "declare global {\n  interface CljfJsxRuntimes {\n"
+                                             (string/join (map second %))
+                                             "  }\n}\nexport {};\n"))))
                       ;; not tsconfig.json, which Vite watches for, reloading pages
                       ;; when it changes
                       config  (io/file root "config.json")]
@@ -179,7 +194,7 @@
                                ;; with :tsconfig's include, which a tsconfig extending
                                ;; it keeps unless it sets one: its files are replaced
                                :files (conj (vec (sort (map #(subs % (inc (count (canonical root)))) (keys checked))))
-                                             (.getName core-dts))}
+                                             (.getName core-dts) (.getName runtimes))}
                         (and (map? (:ts-check opts)) (:tsconfig (:ts-check opts)))
                         (assoc :extends (canonical (:tsconfig (:ts-check opts)))))
                       :escape-slash false))

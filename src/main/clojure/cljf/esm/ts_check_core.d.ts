@@ -306,25 +306,36 @@ export type Core = {
   [k: string]: any;
 };
 
-// the props of a #x literal's element of type T, as TypeScript checks JSX's:
-// a tag's of the runtime's JSX.IntrinsicElements I (any for a custom
-// element), a component's of its first parameter, any for a ClojureScript
-// value's (any) or another type's. data-* attributes go on any element, as
-// JSX's hyphenated attributes do.
-type DataAttributes = { [k: `data-${string}`]: any };
-type JsxProps<I, T> =
-  0 extends (1 & T) ? any :
-  T extends string ? (T extends keyof I ? I[T] & DataAttributes : any) :
-  T extends (props: infer P, ...rest: any[]) => any ? P & DataAttributes :
-  T extends abstract new (props: infer P, ...rest: any[]) => any ? P & DataAttributes :
-  any;
+// #x literals' props, as TypeScript checks JSX's. Hyphenated attributes
+// (data-*, aria-*, hx-*) the element doesn't declare go anywhere, as in JSX;
+// unknown keeps a declared one's type.
+type HyphenatedAttributes = { [k: `${string}-${string}`]: unknown };
+// a tag T's of the runtime's JSX.IntrinsicElements I: never for a tag it
+// doesn't have (a misspelled one), any for a custom element (hyphenated)
+type JsxTagProps<I, T> =
+  T extends keyof I ? I[T] & HyphenatedAttributes :
+  string extends T ? any :
+  T extends `${string}-${string}` ? any :
+  never;
 
 declare global {
   // the hot reload code a watch's output has (:esm-hmr), which Vite provides
   interface ImportMeta { hot?: any }
   // a #x literal's call of its JSX runtime's jsx or jsxs (cljf.jsx/x casts
-  // it), I the runtime's JSX.IntrinsicElements
-  type CljfJsx<I> = <const T>(type: T, props: JsxProps<I, T>, key?: any) => any;
+  // it): CljfJsxTag of a tag's, I the runtime's JSX.IntrinsicElements
+  // (CljfJsxRuntimes, which cljf.esm.ts-check declares), CljfJsxComponent
+  // of a component's
+  interface CljfJsxRuntimes {}
+  type CljfJsxTag<I> = <const T extends string>(type: T, props: JsxTagProps<I, T>, key?: any) => any;
+  interface CljfJsxComponent {
+    // a ClojureScript value (any), a class component (its props aren't
+    // checked: JSX's are its defaultProps' and ref's too) or another
+    // non-function's: any
+    <T extends object | string>(type: T, props: T extends (...args: any[]) => any ? never : any, key?: any): any;
+    // a function component's of its first parameter, inferred from the props
+    // too, for a generic component's
+    <P extends object>(type: (props: P, ...rest: any[]) => any, props: P & HyphenatedAttributes, key?: any): any;
+  }
 }
 
 // cljs.core.constants of :optimize-constants: cst$kw$… and cst$sym$…

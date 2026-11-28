@@ -1435,48 +1435,74 @@
     (println "ts-check-jsx skipped: no TypeScript (set CLJF_TEST_NODE_MODULES)")
     (let [dir      (temp-dir)
           src      (doto (io/file dir "src") .mkdirs)
+          ms       (- (System/currentTimeMillis) 60000)
           sources  (into {} [(write-source! src 'test.jsx
-                               "(ns test.jsx (:require [\"my-ui\" :refer [Button]]))
+                               "(ns test.jsx (:require [\"my-ui\" :refer [Button Gen Cls]] [test.rel] [test.nojsx]))
                                 (defn Mine [props] (.-x props))
-                                (defn ok [f]
-                                  [#x [:div.a {:onClick f :data-wc \"x\"} \"hi\" [:span]]
+                                (defn ok [f r]
+                                  [#x [:div.a {:onClick f :data-wc \"x\" :aria-busy true :hx-get \"/x\"} \"hi\" [:span]]
                                    #x [Button {:label \"a\" :onPress f}]
                                    #x [Mine {:anything 1}]
-                                   #x [:<> [:my-el {:foo 1}]]])
+                                   #x [:<> [:my-el {:foo 1}]]
+                                   #x [Gen {:items #js [1] :render (fn [v] (.toFixed v))}]
+                                   #x [Cls {:ref r}]])
                                 (defn bad [f]
                                   [#x [:div {:onClik f}]
                                    #x [:div {:onClick \"x\"}]
                                    #x [Button {:label 1}]
                                    #x [Button {}]
-                                   #x [Button {:label \"a\" :onPres f}]])"
-                               (- (System/currentTimeMillis) 60000))])
+                                   #x [Button {:label \"a\" :onPres f}]
+                                   #x [:divv {}]
+                                   #x [:div {:aria-busy 1}]])"
+                               ms)
+                             ;; a runtime relative to the namespace's source
+                             (write-source! src 'test.rel
+                               "(ns ^{:jsx-import-source \"./rt\"} test.rel)
+                                (defn bad [] #x [:b {:y 1}])"
+                               ms)
+                             ;; a runtime whose types don't export JSX
+                             (write-source! src 'test.nojsx
+                               "(ns ^{:jsx-import-source \"nojsx\"} test.nojsx)
+
+                                (defn ok [] #x [:div {:onClik 1}])"
+                               ms)])
           ts       (doto (io/file dir "ts") .mkdirs)
-          ;; a JSX runtime's types, as react/jsx-runtime's
-          _        (spit (io/file ts "jsx-runtime.d.ts")
-                     (str "export namespace JSX { interface IntrinsicElements {"
-                          " div: {className?: string; onClick?: (e: MouseEvent) => void; children?: any};"
-                          " span: {children?: any} } }\n"
+          runtime  (fn [elements]
+                     (str (when elements (str "export namespace JSX { interface IntrinsicElements {" elements "} }\n"))
                           "export function jsx(type: any, props: unknown, key?: any): any;\n"
                           "export function jsxs(type: any, props: unknown, key?: any): any;\n"
                           "export const Fragment: (props: {children?: any}) => any;\n"))
+          ;; a JSX runtime's types, as react/jsx-runtime's
+          _        (spit (io/file ts "jsx-runtime.d.ts")
+                     (runtime (str " div: {className?: string; onClick?: (e: MouseEvent) => void; \"aria-busy\"?: boolean; children?: any};"
+                                   " span: {children?: any} ")))
+          _        (spit (io/file ts "nojsx-runtime.d.ts") (runtime nil))
+          _        (doto (io/file src "rt" "jsx-runtime.js") io/make-parents (spit "export function jsx() {}\n"))
+          _        (spit (io/file src "rt" "jsx-runtime.d.ts") (runtime " b: {x?: number} "))
           _        (spit (io/file ts "my-ui.ts")
-                     "export function Button(props: {label: string; onPress?: (e: MouseEvent) => void}): any { return null; }\n")
+                     (str "export function Button(props: {label: string; onPress?: (e: MouseEvent) => void}): any { return null; }\n"
+                          "export function Gen<V>(props: {items: V[]; render: (v: V) => string}): any { return null; }\n"
+                          "export class Cls { constructor(props: {label: string}) {} }\n"))
           _        (spit (io/file ts "tsconfig.json")
                      (str "{\"compilerOptions\": {\"paths\": {\"my-ui\": [\"./my-ui.ts\"],"
-                          " \"react/jsx-runtime\": [\"./jsx-runtime.d.ts\"]}}}"))
+                          " \"react/jsx-runtime\": [\"./jsx-runtime.d.ts\"], \"nojsx/jsx-runtime\": [\"./nojsx-runtime.d.ts\"]}}}"))
           warnings (atom [])
           out      (io/file dir "out")]
       (binding [esm/*generated-sources* sources
                 ana/*cljs-warning-handlers* [(fn [type env extra]
                                                (when (= :ts-check type)
-                                                 (swap! warnings conj [(:line env) (:message extra)])))]]
+                                                 (swap! warnings conj [(.getName (io/file (str ana/*cljs-file*))) (:line env) (:message extra)])))]]
         (esm/build {:main 'test.jsx :output-dir (str out) :watch-dirs [(str src)]
                     :ts-check {:tsc test-tsc :tsconfig (str (io/file ts "tsconfig.json"))}}))
-      (testing "#x literals' props are checked as JSX's: a tag's against the runtime's intrinsic elements (data-*
-                attributes go anywhere), a component's against its props; ClojureScript components and custom
-                elements aren't"
-        (is (= [[9 "TS2353"] [10 "TS2322"] [11 "TS2322"] [12 "TS2345"] [13 "TS2353"]]
-               (mapv (fn [[line message]] [line (re-find #"TS\d+" message)]) (sort @warnings)))))
+      (testing "#x literals' props are checked as JSX's: a tag's against the runtime's intrinsic elements (hyphenated
+                attributes go anywhere, a misspelled tag fails), a function component's against its props (a generic
+                one's inferred); ClojureScript and class components and custom elements aren't, nor are tags of a
+                runtime without JSX types; a namespace's relative runtime is its source's"
+        (is (= [["test_jsx.cljs" 11 "TS2353"] ["test_jsx.cljs" 12 "TS2322"] ["test_jsx.cljs" 13 "TS2769"]
+                ["test_jsx.cljs" 14 "TS2769"] ["test_jsx.cljs" 15 "TS2769"] ["test_jsx.cljs" 16 "TS2345"]
+                ["test_jsx.cljs" 17 "TS2322"] ["test_rel.cljs" 2 "TS2353"]]
+               (mapv (fn [[file line message]] [file line (re-find #"TS\d+" message)]) (sort @warnings)))
+            (pr-str @warnings)))
       (testing "without :ts-check, the runtime's calls aren't cast"
         (binding [esm/*generated-sources* sources]
           (esm/build {:main 'test.jsx :output-dir (str (io/file dir "out-plain")) :watch-dirs [(str src)]}))
