@@ -40,11 +40,12 @@
   shims) are any, as are top-level vars; relative imports of files outside
   the output directory are absolute; cljs-npm-as: imports (:npm-interop
   :shadow) import the package's namespace."
-  [^File js output shims ^File core-dts]
+  [^File js output shims ^File core-dts ^File constants-dts]
   (let [parent (.getParentFile js)
-        ;; cljs.core and its constants module typed by ts_check_core.d.ts
-        core   {(canonical (io/file output "cljs/core.js"))           "Core"
-                (canonical (io/file output "cljs/core/constants.js")) "Constants"}]
+        ;; cljs.core typed by ts_check_core.d.ts, its constants module by
+        ;; the declarations constants-dts writes
+        core   {(canonical (io/file output "cljs/core.js"))           [core-dts "Core"]
+                (canonical (io/file output "cljs/core/constants.js")) [constants-dts nil]}]
     (->> (string/split (slurp js) #"\n" -1)
          ;; :npm-interop :shadow's imports, which the Vite plugin resolves:
          ;; an ES module's namespace, its default export if that's all it
@@ -62,8 +63,10 @@
                   (let [target (canonical (io/file parent spec))]
                     (cond
                       (and star (core target))
-                      (str "var " alias " = /** @type {import(" (json/write-str (canonical core-dts) :escape-slash false)
-                           ")." (core target) "} */ (/** @type {any} */ (null));")
+                      (let [[^File dts t] (core target)]
+                        (str "var " alias " = /** @type {" (if t "" "typeof ") "import("
+                             (json/write-str (canonical dts) :escape-slash false) ")" (some->> t (str "."))
+                             "} */ (/** @type {any} */ (null));"))
 
                       ;; another compiled namespace
                       (and star (string/starts-with? target (str output File/separator)) (not (shims target)))
@@ -78,6 +81,26 @@
          ;; in place of the "Compiled by" comment, keeping lines
          (#(cons "// @ts-check" (rest %)))
          (string/join "\n"))))
+
+(defn- constants-dts
+  "Declarations of the constants module of :optimize-constants (output
+  cljs/core/constants.js), when there is one, written to dts: each keyword
+  constant's type is its keyword's literal one, Keyword<\"fqn\">, as a
+  keyword constructed where it's used is."
+  [^File output ^File dts]
+  (let [constants (io/file output "cljs/core/constants.js")]
+    (spit dts
+      (str "import type { Keyword, CljsSymbol } from \"./cljs-core.d.ts\";\n"
+           (when (.exists constants)
+             (with-open [r (io/reader constants)]
+               (->> (line-seq r)
+                    (keep (fn [line]
+                            (if-let [[_ n fqn] (re-find #"^export const (cst\$kw\$[\w$]+) = .*?new cljs\$core\.Keyword\((?:null|\"(?:[^\"\\]|\\.)*\"),\"(?:[^\"\\]|\\.)*\",(\"(?:[^\"\\]|\\.)*\")" line)]
+                              (str "export declare const " n ": Keyword<" fqn ">;\n")
+                              (when-let [[_ n] (re-find #"^export const (cst\$[\w$]+) = " line)]
+                                (str "export declare const " n ": "
+                                     (if (string/starts-with? n "cst$sym$") "CljsSymbol" "any") ";\n")))))
+                    (apply str))))))))
 
 (defn- find-tsc
   "The tsc of the :ts-check option's :tsc, else of the node_modules nearest
@@ -155,6 +178,7 @@
                 (let [core-dts (io/file root "cljs-core.d.ts")
                       _        (do (io/make-parents core-dts)
                                    (spit core-dts (slurp (io/resource "cljf/esm/ts_check_core.d.ts"))))
+                      consts   (doto (io/file root "cljs-constants.d.ts") (->> (constants-dts (io/file output))))
                       checked (into {}
                                 (keep (fn [{:keys [ns source-file]}]
                                         (let [^File js (output-file ns opts)]
@@ -162,7 +186,7 @@
                                             (let [rel  (subs (canonical js) (inc (count output)))
                                                   copy (io/file root rel)]
                                               (io/make-parents copy)
-                                              (spit copy (check-source js output shims core-dts))
+                                              (spit copy (check-source js output shims core-dts consts))
                                               (let [m (io/file (str (.getPath js) ".map"))]
                                                 (when (.exists m)
                                                   (io/copy m (io/file (str (.getPath copy) ".map")))))

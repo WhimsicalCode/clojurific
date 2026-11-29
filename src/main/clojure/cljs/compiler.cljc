@@ -797,7 +797,8 @@
      generic ([Map string number]); [or a b] is a union, [fn [a b] r] a
      function, a map an object type ({:x number :y [? string]}, ? making a
      property optional), [ts \"...\"] TypeScript as is. nil is null,
-     strings, numbers and booleans are literal types."
+     strings, numbers, booleans and keywords (cljs.core.Keyword of the
+     keyword) are literal types."
      [env tag]
      (let [bad   #(throw (ana/error env (str "Invalid TypeScript type tag ^" (pr-str tag)
                                           (when (not= % tag) (str ", at " (pr-str %))))))
@@ -829,6 +830,7 @@
                    (cond
                      (nil? x) "null"
                      (or (string? x) (boolean? x) (number? x)) (pr-str x)
+                     (keyword? x) (str "CljfKeyword<" (pr-str (subs (str x) 1)) ">")
                      (symbol? x) (if ('#{or fn ts ?} x) (bad x) (tname x))
                      (map? x) (str "{" (string/join ", "
                                          (for [[k v] x
@@ -851,7 +853,6 @@
                                (str "(" (string/replace (first args) #"[\r\n\u2028\u2029]+" " ") ")")
                                (bad x))
                          (cond
-                           (keyword? h) (bad x)
                            (nil? args) (ty h)
                            (symbol? h) (str (tname h) "<" (string/join ", " (map ty args)) ">")
                            :else (bad x))))
@@ -869,24 +870,49 @@
        (when-let [tag (-> form first meta :param-tags)]
          (str "/** @return {" (ts-type env tag) "} */ ")))))
 
+(defn- ts-arity-tag
+  "Of a call of var info with n args, the arity called's entry of tags (by
+  fixed arity or :variadic): a fixed arity's, tagged or not, before the
+  variadic's."
+  [tags info n]
+  (if (contains? tags n)
+    (get tags n)
+    (when (>= n (:max-fixed-arity info 0)) (:variadic tags))))
+
+#?(:clj
+   (defn- ts-var-type
+     "The TypeScript type of type tag tag of var info: its names resolved in
+     the var's namespace, nil when they can't be (relative requires of another
+     namespace's file)."
+     [env info tag]
+     (try
+       (ts-type (assoc env :ns (get-in @env/*compiler* [::ana/namespaces (:ns info)])) tag)
+       (catch Exception _ nil))))
+
 (defn- ts-call-type
   "For :ts-check, the TypeScript type of a call of var info with args args
-  when the arity called has a ^[...] return type tag: its names resolved in
-  the var's namespace, nil when they can't be (relative requires of another
-  namespace's file)."
+  when the arity called has a ^[...] return type tag."
   [env info args]
   #?(:clj
      (when (:ts-check (:options @env/*compiler*))
-       (let [returns (:cljf.esm/ts-returns info)
-             n       (count args)
-             ;; a fixed arity's, tagged or not, before the variadic's
-             tag     (if (contains? returns n)
-                       (get returns n)
-                       (when (>= n (:max-fixed-arity info 0)) (:variadic returns)))]
-         (when tag
-           (try
-             (ts-type (assoc env :ns (get-in @env/*compiler* [::ana/namespaces (:ns info)])) tag)
-             (catch Exception _ nil)))))))
+       (when-let [tag (ts-arity-tag (:cljf.esm/ts-returns info) info (count args))]
+         (ts-var-type env info tag)))))
+
+(defn- ts-checked-args
+  "For :ts-check, args of a call of var info, each of a param the arity
+  called has a ^[...] type tag of checked against its type: TypeScript
+  reports an argument that doesn't satisfy it."
+  [env info args]
+  #?(:clj
+     (if-let [tags (when (:ts-check (:options @env/*compiler*))
+                     (ts-arity-tag (:cljf.esm/ts-params info) info (count args)))]
+       (map-indexed (fn [i arg]
+                      (if-let [t (some->> (get tags i) (ts-var-type env info))]
+                        #(emits "/** @satisfies {" t "} */ (" arg ")")
+                        arg))
+                    args)
+       args)
+     :cljs args))
 
 (defn- local-ts-tag
   "A local's :ts-check tag: its ^[...] type tag, js for ^js, nil for neither,
@@ -2061,7 +2087,10 @@
                  [f nil]))))
           [f nil])
         ;; :ts-check's cast of a call to its arity's ^[...] return type tag
-        ts-ret (when (= :var (:op (:fn expr))) (ts-call-type env info args))]
+        ts-ret (when (= :var (:op (:fn expr))) (ts-call-type env info args))
+        ;; and checks of its arguments against its params' (in the calls of
+        ;; fns, whatever their arguments)
+        targs  (if (= :var (:op (:fn expr))) (ts-checked-args env info args) args)]
     (emit-wrap env
       (when ts-ret (emits "/** @type {" ts-ret "} */ ("))
       (cond
@@ -2148,24 +2177,24 @@
 
        variadic-invoke
        (let [mfa (:max-fixed-arity variadic-invoke)]
-        (emits f "(" (comma-sep (take mfa args))
+        (emits f "(" (comma-sep (take mfa targs))
                (when-not (zero? mfa) ",")
                (cc "cljs.core.prim_seq.cljs$core$IFn$_invoke$arity$2([")
                (comma-sep (drop mfa args)) "], 0))"))
 
        (or fn? js? goog? ts-fn?)
-       (emits f "(" (comma-sep args)  ")")
+       (emits f "(" (comma-sep targs)  ")")
 
        :else
        (if (and ana/*cljs-static-fns* (#{:var :local :js-var} (:op f)))
          ;; higher order case, static information missing
          (let [fprop (str ".cljs$core$IFn$_invoke$arity$" (count args))]
            (if ana/*fn-invoke-direct*
-             (emits "(" f fprop " ? " f fprop "(" (comma-sep args) ") : "
+             (emits "(" f fprop " ? " f fprop "(" (comma-sep targs) ") : "
                     f "(" (comma-sep args) "))")
-             (emits "(" f fprop " ? " f fprop "(" (comma-sep args) ") : "
+             (emits "(" f fprop " ? " f fprop "(" (comma-sep targs) ") : "
                     f ".call(" (comma-sep (cons "null" args)) "))")))
-         (emits f ".call(" (comma-sep (cons "null" args)) ")")))
+         (emits f ".call(" (comma-sep (cons "null" targs)) ")")))
       (when ts-ret (emits ")")))))
 
 (defmethod emit* :new

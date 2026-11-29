@@ -2061,9 +2061,13 @@ x                          (not (contains? ret :info)))
            :variadic?       false
            :max-fixed-arity (count params)
            :method-params   [(vec (repeat (count params) '_))]}
-          ;; for :ts-check's casts of calls in its body, see parse 'def
+          ;; for :ts-check's casts of calls in its body and checks of their
+          ;; arguments, see parse 'def
           (when-let [tag (:param-tags (meta params))]
-            {:cljf.esm/ts-returns {(count params) tag}}))))))
+            {:cljf.esm/ts-returns {(count params) tag}})
+          (let [tags (mapv #(:param-tags (meta %)) params)]
+            (when (some some? tags)
+              {:cljf.esm/ts-params {(count params) tags}})))))))
 
 (defmethod parse 'def
   [op env form _ _]
@@ -2212,6 +2216,23 @@ x                          (not (contains? ret :info)))
                                        (when (some some? (vals returns)) returns))
                                      (:cljf.esm/ts-returns (:top-fn sym-meta))))]
               {:cljf.esm/ts-returns returns})
+            ;; arities' params' ^[...] type tags (nil for an untagged param),
+            ;; by fixed arity or :variadic, nil for an arity with none (so
+            ;; that a call of it isn't checked against the variadic's), when
+            ;; one has one, for :ts-check's checks of calls' arguments; a
+            ;; multi-arity or variadic defn's from its :top-fn, see
+            ;; cljs.core/ts-params
+            (when-let [params (when fn-var?
+                                (or (let [params (into {}
+                                                   (map (fn [m]
+                                                          (let [tags (mapv #(:param-tags (meta %))
+                                                                       (take-while #(not= '& %) (-> m :form first)))]
+                                                            [(if (:variadic? m) :variadic (:fixed-arity m))
+                                                             (when (some some? tags) tags)])))
+                                                   (:methods init-expr))]
+                                      (when (some some? (vals params)) params))
+                                    (:cljf.esm/ts-params (:top-fn sym-meta))))]
+              {:cljf.esm/ts-params params})
             (when fn-var?
               (let [params (map #(vec (map :name (:params %))) (:methods init-expr))]
                 (merge

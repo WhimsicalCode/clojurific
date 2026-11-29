@@ -487,13 +487,16 @@ A type tag, `^[...]` (Clojure 1.12's syntax for `:param-tags`), gives a local a 
 | `^[Map string number]` | `Map<string, number>` |
 | `^[Array [Map string number]]` | `Array<Map<string, number>>` |
 | `^[or string number nil]` | `string \| number \| null` |
+| `^[or :light :dark]` | the keyword `:light` or `:dark` |
 | `^[fn [MouseEvent] void]` | `(p0: MouseEvent) => void` |
 | `^[{:x number :y [? string] "a-b" true}]` | `{x: number, y?: string, "a-b": true}` |
 | `^[ts "Record<string, number>"]` | TypeScript as is |
 
-Strings, numbers and booleans in a tag are literal types. Like a `^js` local, a tagged one is trusted: a cast, of a value it overlaps with (a `string` can't be cast to `number`), not checked against what's bound to it. A `fn` local is called directly (`f(x)`, not through `.call` and `IFn`'s arities), with or without `:ts-check`, so its calls' arguments are checked: tag only JavaScript functions or ClojureScript `fn`s, not keywords, maps or other callable values, `fn`. An invalid tag fails a `:ts-check` compile; without `:ts-check`, type tags are otherwise ignored. Tags go on locals (where bound or used) and params vectors; on another expression, such as a `fn` literal, a tag is ignored, not kept as metadata.
+The operators are symbols (`or`, `fn`, `ts`, `?`), so keywords in a tag are always literal types, as strings, numbers and booleans are: `^[:light]` is the keyword `:light` (`cljs.core.Keyword<"light">` to TypeScript). `case` on a local of a union of keywords checks its branches' keywords, so a misspelled one (`:drak`) fails. A keyword the code makes (`(keyword s)`) is any keyword, which isn't one of a tag's. Like a `^js` local, a tagged one is trusted: a cast, of a value it overlaps with (a `string` can't be cast to `number`), not checked against what's bound to it. A `fn` local is called directly (`f(x)`, not through `.call` and `IFn`'s arities), with or without `:ts-check`, so its calls' arguments are checked: tag only JavaScript functions or ClojureScript `fn`s, not keywords, maps or other callable values, `fn`. An invalid tag fails a `:ts-check` compile; without `:ts-check`, type tags are otherwise ignored. Tags go on locals (where bound or used) and params vectors; on another expression, such as a `fn` literal, a tag is ignored, not kept as metadata.
 
 A params vector's tag is the function's return type: `(defn label ^[string] [x] ...)`, `(fn ^[number] [] ...)`, or per arity, `(defn f (^[number] [a] ...) (^[HTMLElement] [a b] ...))`. The check checks the body's returns against it, and casts calls of that arity to it, in other namespaces too (from the function's analysis), so callers' interop with the result is typed. Names in it resolve in the function's namespace; a call from another namespace isn't cast when they include a relative require's (`"./shapes.js"`). An `async` function's is its `Promise`'s type: `^[Promise string]`.
+
+A param's tag also types the function's calls: `(defn theme [^[or :light :dark] mode] ...)` checks the arguments of `(theme :drak)` and every other call of the arity, in other namespaces too, against the params' tags, so passing a wrong keyword, a number for a `string` or an options object missing a required property fails. Untagged and destructured params, a variadic arity's rest param and arguments TypeScript types `any` aren't checked.
 
 ```clojure
 (defn draw [^[or HTMLCanvasElement OffscreenCanvas] canvas ^[{:color string :width [? number]}] opts]

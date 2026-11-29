@@ -3432,6 +3432,21 @@
                        arglists)]
     (core/when (core/some core/some? (core/vals returns)) returns)))
 
+(core/defn- ts-params
+  "The ^[...] type tags of arglists' fixed params (:param-tags of the
+  symbols or destructuring forms, nil for an untagged one), by arity or
+  :variadic, nil for an arity with none (so that a call of it isn't checked
+  against the variadic's), when one has one, as cljs.analyzer records a fn's,
+  for :ts-check's checks of calls' arguments."
+  [arglists]
+  (core/let [params (core/into {}
+                      (core/map (core/fn [sig]
+                                  (core/let [tags (mapv #(:param-tags (core/meta %)) (take-while #(not= '& %) sig))]
+                                    [(if (core/some '#{&} sig) :variadic (core/count sig))
+                                     (core/when (core/some core/some? tags) tags)])))
+                      arglists)]
+    (core/when (core/some core/some? (core/vals params)) params)))
+
 (core/defn- variadic-fn [name meta [[arglist & body :as method] :as fdecl] emit-var?]
   (core/letfn [(dest-args [c]
                  (map (core/fn [n] `(unchecked-get (js-arguments) ~n))
@@ -3449,7 +3464,8 @@
                         :method-params (core/cond-> [sig] macro? elide-implicit-macro-args)
                         :arglists (core/cond-> (core/list arglist) macro? elide-implicit-macro-args)
                         :arglists-meta (doall (map meta [arglist]))
-                        :cljf.esm/ts-returns (core/when-not macro? (ts-returns [arglist]))})
+                        :cljf.esm/ts-returns (core/when-not macro? (ts-returns [arglist]))
+                        :cljf.esm/ts-params (core/when-not macro? (ts-params [arglist]))})
                name  (with-meta name meta)]
       `(do
          (def ~name
@@ -3516,7 +3532,8 @@
                            :method-params (core/cond-> sigs macro? elide-implicit-macro-args)
                            :arglists (core/cond-> arglists macro? elide-implicit-macro-args)
                            :arglists-meta (doall (map meta arglists))
-                           :cljf.esm/ts-returns (core/when-not macro? (ts-returns arglists))})
+                           :cljf.esm/ts-returns (core/when-not macro? (ts-returns arglists))
+                           :cljf.esm/ts-params (core/when-not macro? (ts-params arglists))})
                args-sym (gensym "args")
                param-counts (map count arglists)
                name     (with-meta name meta)]

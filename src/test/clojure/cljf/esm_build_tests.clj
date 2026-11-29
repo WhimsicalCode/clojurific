@@ -1339,14 +1339,16 @@
           _        (spit (io/file ts "my-pkg.ts") "export class Box { size: number = 1 }\n")
           _        (spit (io/file ts "tsconfig.json") "{\"compilerOptions\": {\"paths\": {\"my-pkg\": [\"./my-pkg.ts\"]}}}")
           warnings (atom [])
-          build    #(binding [esm/*generated-sources* (source %)
+          build    (fn [code & [opts]]
+                     (binding [esm/*generated-sources* (source code)
                               ana/*cljs-warning-handlers* [(fn [type env extra]
                                                              (when (= :ts-check type)
                                                                (swap! warnings conj [(:line env) (:message extra)])))]]
                       (reset! warnings [])
-                      (esm/build {:main 'test.tags :output-dir (str (io/file dir "out")) :watch-dirs [(str src)]
-                                  :ts-check {:tsc test-tsc :tsconfig (str (io/file ts "tsconfig.json"))}})
-                      (mapv (fn [[line message]] [line (re-find #"TS\d+" message)]) (sort @warnings)))]
+                      (esm/build (merge {:main 'test.tags :output-dir (str (io/file dir "out")) :watch-dirs [(str src)]
+                                         :ts-check {:tsc test-tsc :tsconfig (str (io/file ts "tsconfig.json"))}}
+                                        opts))
+                      (mapv (fn [[line message]] [line (re-find #"TS\d+" message)]) (sort @warnings))))]
       (testing "^[...] locals are cast to their TypeScript types: names, globals, npm and relative requires'
                 types, generics, unions, functions, object types with optional properties and TypeScript as is"
         (is (= [[7 "TS2339"] [8 "TS2345"] [9 "TS2339"] [10 "TS2339"] [11 "TS2769"] [12 "TS2339"] [13 "TS2339"]
@@ -1381,10 +1383,31 @@
                            (let [t (some-> e .-dataTransfer .-files)
                                  h (some-> (.-firstElementChild el) .-offsetHeight)
                                  n (some-> el .-firstElementChild .-tagName)]
-                             [t h n]))")))))
+                             [t h n]))"))))
+        (testing "keywords are literal types, a union of them checks case's branches; a defn's calls' arguments
+                  are checked against its params' tags, of single, multi-arity and variadic defns"
+          (is (= [[2 "TS2678"] [6 "TS1360"] [7 "TS1360"] [8 "TS1360"] [9 "TS2322"] [10 "TS1360"] [13 "TS1360"]
+                  [13 "TS1360"]]
+                 (build "(defn mode [^[or :light :dark] m] (case m :light 1 :drak 2 3))
+                         (defn multi ([^[number] a] a) ([^[:a] a ^[{:x [? :y]}] b] [a b]))
+                         (defn vari [^[string] s & more] (apply str s more))
+                         (defn uses [x]
+                           (mode :drak) (mode :dark) (mode x) (mode (if x :light :dark))
+                           (multi \"s\")
+                           (multi :b nil)
+                           (multi :a #js {:x :z})
+                           (vari 1 2 3) (vari \"a\" 2 3))
+                         (defn fixed ([a] a) ([^[string] a & more] (apply str a more)))
+                         (def fixed-fn (fn ([a] a) ([^[string] a & more] a)))
+                         (defn untagged-fixed [] (fixed 1) (fixed-fn 1) (fixed 1 2) (fixed-fn 1 2))")))
+          (testing "with :optimize-constants, whose keywords are constants of their literal types"
+            (is (= [[2 "TS2678"] [3 "TS1360"]]
+                   (build "(defn mode [^[or :light :dark] m] (case m :light 1 :drak 2 3))
+                           (defn uses [] (mode :drak) (mode :dark))"
+                          {:optimize-constants true}))))))
       (testing "a params vector's ^[...] tag is its return type: the body's returns are checked against it and
                 calls of its arity are cast to it, of single, multi-arity and variadic defns, other namespaces' (from
-                their analysis) and fn literals"
+                their analysis, as their params' tags) and fn literals"
         (let [ms      (- (System/currentTimeMillis) 60000)
               sources (into {} [(write-source! src 'test.ret
                                   "(ns test.ret (:require [test.ret-lib :as lib]))
@@ -1405,10 +1428,13 @@
                                    (defn uses [^[MouseEvent] e ^[ts \"{a: number,
                                                                   b: string}\"] o]
                                      (.toFixed (mv 1) 2) (.toFixed (mv 1 2) 2)
-                                     (.-custom ^js e) (.toFixed (.-b o) 1))"
+                                     (.-custom ^js e) (.toFixed (.-b o) 1))
+                                   (defn kinds [] (lib/kind :a)
+                                     (lib/kind :c))"
                                   ms)
                                 (write-source! src 'test.ret-lib
-                                  "(ns test.ret-lib)\n(defn el ^[HTMLDivElement] [] (.createElement js/document \"div\"))"
+                                  "(ns test.ret-lib)\n(defn el ^[HTMLDivElement] [] (.createElement js/document \"div\"))
+                                   (defn kind [^[or :a :b] k] k)"
                                   ms)])]
           (let [build-ret #(do (reset! warnings [])
                                (binding [esm/*generated-sources* sources
@@ -1421,12 +1447,16 @@
             ;; an untagged fixed arity isn't its variadic's, a self call is cast, a use site's ^js wins, a
             ;; multi-line :ts type keeps the lines after it
             (is (= [[3 "TS2322"] [3 "TS2322"] [5 "TS2322"] [7 "TS2551"] [8 "TS2339"] [10 "TS2551"] [11 "TS2339"]
-                    [13 "TS2322"] [15 "TS2551"] [18 "TS2551"] [19 "TS2551"]]
+                    [13 "TS2322"] [15 "TS2551"] [18 "TS2551"] [19 "TS2551"] [21 "TS1360"]]
                    (build-ret)))
             (testing "changing a return tag rechecks its callers"
-              (write-source! src 'test.ret-lib "(ns test.ret-lib)\n(defn el ^[string] [] \"div\")"
+              (write-source! src 'test.ret-lib "(ns test.ret-lib)\n(defn el ^[string] [] \"div\")\n(defn kind [^[or :a :b] k] k)"
                 (System/currentTimeMillis))
-              (is (= [11 "TS2551"] (nth (build-ret) 6)))))))
+              (is (= [11 "TS2551"] (nth (build-ret) 6))))
+            (testing "changing a param tag rechecks its callers"
+              (write-source! src 'test.ret-lib "(ns test.ret-lib)\n(defn el ^[string] [] \"div\")\n(defn kind [^[:c] k] k)"
+                (+ (System/currentTimeMillis) 1000))
+              (is (= [20 "TS1360"] (last (build-ret))))))))
       (testing "an invalid type tag fails the compile, naming it"
         (doseq [tag ["[fn string]" "[:nope string]" "[{:x [? string number]}]" "[nope/T]" "[ts \"*/\"]" "[or]" "[?]"]]
           (is (thrown-with-msg? clojure.lang.ExceptionInfo

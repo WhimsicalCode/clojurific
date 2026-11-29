@@ -38,12 +38,19 @@ declare class CljsColl extends CljsValue {
   [Symbol.iterator](): Iterator<any>;
 }
 
-export declare class Keyword extends CljsValue {
-  constructor(...args: any[]);
+// a keyword's type is its literal one, Keyword<"a"> of :a (as the compiler
+// constructs it, new Keyword(ns, name, fqn, hash)), which type tags name with
+// CljfKeyword<"a">: of a union of them, case (switching on fqn) checks the
+// branches' keywords
+export declare class Keyword<F extends string = string> extends CljsValue {
+  constructor(ns: string | null, name: string, fqn: F, ...args: any[]);
   static [k: string]: any;
   ns: string | null;
   name: string;
-  fqn: string;
+  fqn: F;
+}
+declare global {
+  type CljfKeyword<F extends string> = Keyword<F>;
 }
 export declare class CljsSymbol extends CljsValue {
   constructor(...args: any[]);
@@ -344,10 +351,3 @@ declare global {
     <P extends object>(type: (props: P, ...rest: any[]) => any, props: P & HyphenatedAttributes, key?: any): any;
   }
 }
-
-// cljs.core.constants of :optimize-constants: cst$kw$… and cst$sym$…
-export type Constants = {
-  [k: `cst$kw$${string}`]: Keyword;
-  [k: `cst$sym$${string}`]: CljsSymbol;
-  [k: string]: any;
-};
