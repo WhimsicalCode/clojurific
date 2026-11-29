@@ -794,9 +794,9 @@
      "The TypeScript type of a type tag, ^[...] (read as :param-tags), for
      :ts-check's casts. The vector is a type: a symbol names one (a global,
      js/Name, or alias/Name of an npm require), with arguments it applies a
-     generic ([Map string number]); [:or a b] is a union, [:fn [a b] r] a
-     function, a map an object type ({:x number :y [:? string]}, :? making
-     a property optional), [:ts \"...\"] TypeScript as is. nil is null,
+     generic ([Map string number]); [or a b] is a union, [fn [a b] r] a
+     function, a map an object type ({:x number :y [? string]}, ? making a
+     property optional), [ts \"...\"] TypeScript as is. nil is null,
      strings, numbers and booleans are literal types."
      [env tag]
      (let [bad   #(throw (ana/error env (str "Invalid TypeScript type tag ^" (pr-str tag)
@@ -829,10 +829,10 @@
                    (cond
                      (nil? x) "null"
                      (or (string? x) (boolean? x) (number? x)) (pr-str x)
-                     (symbol? x) (tname x)
+                     (symbol? x) (if ('#{or fn ts ?} x) (bad x) (tname x))
                      (map? x) (str "{" (string/join ", "
                                          (for [[k v] x
-                                               :let [opt (and (vector? v) (= :? (first v)))]]
+                                               :let [opt (and (vector? v) (= '? (first v)))]]
                                            (if (and opt (not= 2 (count v)))
                                              (bad v)
                                              (str (prop k) (when opt "?") ": " (ty (if opt (second v) v))))))
@@ -840,14 +840,14 @@
                      (and (vector? x) (seq x))
                      (let [[h & args] x]
                        (case h
-                         :or (if args (str "(" (string/join " | " (map ty args)) ")") (bad x))
-                         :fn (let [[params ret] args]
+                         or (if args (str "(" (string/join " | " (map ty args)) ")") (bad x))
+                         fn (let [[params ret] args]
                                (if (and (vector? params) (= 2 (count args)))
                                  (str "((" (string/join ", " (map-indexed #(str "p" %1 ": " (ty %2)) params))
                                       ") => " (ty ret) ")")
                                  (bad x)))
                          ;; on one line: the source map counts no newlines
-                         :ts (if (and (= 1 (count args)) (string? (first args)))
+                         ts (if (and (= 1 (count args)) (string? (first args)))
                                (str "(" (string/replace (first args) #"[\r\n\u2028\u2029]+" " ") ")")
                                (bad x))
                          (cond
@@ -2007,11 +2007,11 @@
         ns (:ns info)
         ftag (ana/infer-tag env f)
         js? (or (= ns 'js) (= ns 'Math) (:foreign info)) ;; foreign - i.e. global / Node.js library
-        ;; a local whose type tag is a function, ^[:fn ...], is one: called
+        ;; a local whose type tag is a function, ^[fn ...], is one: called
         ;; directly, which :ts-check checks the arguments of (not .call's)
         ts-fn? (and (= :local (:op f))
                     (let [tag (local-ts-tag (:form f) (-> f :info :name))]
-                      (and (vector? tag) (= :fn (first tag)))))
+                      (and (vector? tag) (= 'fn (first tag)))))
         goog? (when ns
                 (or (= ns 'goog)
                     (when-let [ns-str (str ns)]

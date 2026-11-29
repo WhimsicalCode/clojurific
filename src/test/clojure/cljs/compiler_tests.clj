@@ -246,17 +246,17 @@
 
 
 (deftest test-ts-fn-local-invoke-emit
-  ;; a local tagged ^[:fn ...] (:param-tags, which Clojure 1.10 doesn't
+  ;; a local tagged ^[fn ...] (:param-tags, which Clojure 1.10 doesn't
   ;; read as ^[...]), where bound or called, is a JavaScript function:
   ;; called directly, with or without :ts-check
-  (let [js (compile-simple-form '(def x (fn [^{:param-tags [:fn [string] number]} f g h]
-                                           [(f "a") (g "b") (^{:param-tags [:fn [] void]} h)])))]
+  (let [js (compile-simple-form '(def x (fn [^{:param-tags [fn [string] number]} f g h]
+                                           [(f "a") (g "b") (^{:param-tags [fn [] void]} h)])))]
     (is (re-find #"\bf\(\"a\"\)" js))
     (is (re-find #"\bh\(\)" js))
     (is (not (re-find #"\bg\(\"b\"\)" js)))
     (is (re-find #"\bg\.(call|cljs\$core\$IFn)" js)))
   ;; on an expression, a type tag isn't runtime meta: a fn stays a function
-  (let [js (compile-simple-form '(def x (fn [el] (.addEventListener el "click" ^{:param-tags [:fn [MouseEvent] void]} (fn [e] e)))))]
+  (let [js (compile-simple-form '(def x (fn [el] (.addEventListener el "click" ^{:param-tags [fn [MouseEvent] void]} (fn [e] e)))))]
     (is (re-find #"addEventListener\(\"click\",\(function" js))
     (is (not (re-find #"with_meta|param-tags" js)))))
 

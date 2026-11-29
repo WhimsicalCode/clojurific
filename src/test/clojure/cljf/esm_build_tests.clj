@@ -1351,12 +1351,12 @@
                 types, generics, unions, functions, object types with optional properties and TypeScript as is"
         (is (= [[7 "TS2339"] [8 "TS2345"] [9 "TS2339"] [10 "TS2339"] [11 "TS2769"] [12 "TS2339"] [13 "TS2339"]
                 [14 "TS2322"]]
-               (build "(defn ok [^[MouseEvent] e ^[my-pkg/Box] b ^[shapes/Circle] c ^[:fn [MouseEvent] nil] on-click]
+               (build "(defn ok [^[MouseEvent] e ^[my-pkg/Box] b ^[shapes/Circle] c ^[fn [MouseEvent] nil] on-click]
                          (let [^[js/HTMLCanvasElement] cv (.getElementById js/document \"c\")
-                               ^[Map string [:or number nil]] m (js/Map.)
-                               ^[{:x number :y [:? string] \"a-b\" true}] p #js {:x 1 \"a-b\" true}
-                               ^[:ts \"Record<string, number>\"] r #js {}]
-                           (.toUpperCase ^[:or string number] e)
+                               ^[Map string [or number nil]] m (js/Map.)
+                               ^[{:x number :y [? string] \"a-b\" true}] p #js {:x 1 \"a-b\" true}
+                               ^[ts \"Record<string, number>\"] r #js {}]
+                           (.toUpperCase ^[or string number] e)
                            (.set m 1 (.-clientX e))
                            (.-nope b)
                            (.toFixed (.-nope c))
@@ -1370,9 +1370,9 @@
                            (.addEventListener js/document \"click\" on-click)
                            (js/console.log (aget r \"a\") (.-y p) (aget p \"a-b\"))))")))
         (is (= [] (build "(defn f [^[my-pkg/Box] b] (.-size b))")))
-        (testing "a ^[:fn ...] local's calls are checked"
+        (testing "a ^[fn ...] local's calls are checked"
           (is (= [[3 "TS2345"] [3 "TS2554"]]
-                 (build "(defn f [^[:fn [MouseEvent] void] cb ^[MouseEvent] e] (cb e)
+                 (build "(defn f [^[fn [MouseEvent] void] cb ^[MouseEvent] e] (cb e)
                            (cb 1) (cb e e))"))))
         (testing "values threaded through some-> in a let binding, whose temporaries the compiler declares
                   uninitialized, stay typed"
@@ -1402,7 +1402,7 @@
                                      ((fn ^[number] [] \"x\")))
                                    (defn mv ([a] 1) (^[string] [a & more] (apply str a more)))
                                    (defn single ^[string] [x] (if x (.toFixed (single false) 2) \"ok\"))
-                                   (defn uses [^[MouseEvent] e ^[:ts \"{a: number,
+                                   (defn uses [^[MouseEvent] e ^[ts \"{a: number,
                                                                   b: string}\"] o]
                                      (.toFixed (mv 1) 2) (.toFixed (mv 1 2) 2)
                                      (.-custom ^js e) (.toFixed (.-b o) 1))"
@@ -1428,7 +1428,7 @@
                 (System/currentTimeMillis))
               (is (= [11 "TS2551"] (nth (build-ret) 6)))))))
       (testing "an invalid type tag fails the compile, naming it"
-        (doseq [tag ["[:fn string]" "[:nope string]" "[{:x [:? string number]}]" "[nope/T]" "[:ts \"*/\"]"]]
+        (doseq [tag ["[fn string]" "[:nope string]" "[{:x [? string number]}]" "[nope/T]" "[ts \"*/\"]" "[or]" "[?]"]]
           (is (thrown-with-msg? clojure.lang.ExceptionInfo
                 (re-pattern (str "Invalid TypeScript type tag \\^" (java.util.regex.Pattern/quote tag)))
                 (try (build (str "(defn f [^" tag " x] (.-y x))"))
