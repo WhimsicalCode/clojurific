@@ -37,6 +37,11 @@ declare class CljsValue {
 declare class CljsColl extends CljsValue {
   [Symbol.iterator](): Iterator<any>;
 }
+// collections other than maps, which map types don't take (an untyped
+// collection, a collection function's, may be a map)
+declare class CljsNotMap extends CljsColl {
+  __cljsNotMap: true;
+}
 
 // a keyword's type is its literal one, Keyword<"a"> of :a (as the compiler
 // constructs it, new Keyword(ns, name, fqn, hash)), which type tags name with
@@ -48,10 +53,65 @@ export declare class Keyword<F extends string = string> extends CljsValue {
   ns: string | null;
   name: string;
   fqn: F;
+  // (:k m), of a typed map its value's type (of this, so that a union of
+  // keywords, whose signatures would differ in F, can be called)
+  cljs$core$IFn$_invoke$arity$1<K, M>(this: K, m: M): LookupK<M, K>;
+  cljs$core$IFn$_invoke$arity$2<K, M, D>(this: K, m: M, nf: D): LookupK<M, K> | D;
 }
 declare global {
   type CljfKeyword<F extends string> = Keyword<F>;
+  // a tag's, whose keys are all of the map's: looking up another fails
+  type CljfMap<T> = CljsMap<T> & { __cljsClosed?: true };
+  // an open one's (& any), whose other keys may be looked up, typed any
+  type CljfOpenMap<T> = CljsMap<T>;
 }
+
+// a ClojureScript map's type of its keywords' values, by their fqn: a map
+// literal's, of its keyword keys ({:mode :dark} is CljsMap<{mode:
+// Keyword<"dark">}>), or a ^[{...}] tag's (CljfMap). Looking up a key
+// a tag's doesn't have fails (of a union of maps, of all of them tags'); a
+// literal's has the keys of its value, which assoc and recur add to. Other
+// maps (assoc's, merge's, a function's) are untyped, CljsMap<any>, which
+// any map type takes: its members are optional.
+export declare class CljsMap<T = any> extends CljsColl {
+  // the values' types, which assigning a map to a map type compares
+  __cljsMap?: T;
+  // which other collections, of CljsNotMap, don't take
+  __cljsNotMap?: undefined;
+  // of this rather than T, so that a union of maps can be looked up in
+  cljs$core$ILookup$_lookup$arity$2?<M, K>(this: M, _: any, k: K & CheckKey<M, K>): LookupK<M, K>;
+  cljs$core$ILookup$_lookup$arity$3?<M, K, D>(this: M, _: any, k: K & CheckKey<M, K>, nf: D): LookupK<M, K> | D;
+}
+// the type of key F's value in M, any but in a typed map
+type Lookup<M, F extends string> = M extends CljsMap<infer T> ? (F extends keyof T ? T[F] : any) : any;
+// of key K, any but a keyword's
+type LookupK<M, K> = K extends Keyword<infer F> ? Lookup<M, F> : any;
+// the keys a lookup in M may name: any but a tag's, those of its values' type
+// (a type with __cljsClosed, which other values' index signatures make any)
+type MapKeys<M> = M extends { __cljsClosed?: infer C; __cljsMap?: infer T }
+  ? (unknown extends C ? string : keyof Exclude<T, undefined> & string)
+  : string;
+// a requirement a keyword key M doesn't have fails, naming its keys
+type CheckKey<M, K> = K extends Keyword<infer F>
+  ? (string extends F ? unknown : F extends MapKeys<M> ? unknown : { "is a key of the map, whose keys are": MapKeys<M> })
+  : unknown;
+// what a literal's values infer as, keeping literal types ("box", 1, true)
+type Literal = string | number | boolean | bigint | symbol | null | undefined | object;
+type Flat<T> = { [K in keyof T]: T[K] } & {};
+// a literal's keys and values, [k1, v1, k2, v2, ...] or [k1, k2, ...] and
+// [v1, v2, ...], as a map type, any when a key isn't a keyword's literal
+type FromPairs<A extends any[], R = {}> =
+  A extends [] ? Flat<R> :
+  A extends [infer K, infer V, ...infer Rest] ?
+    (K extends Keyword<infer F> ? (string extends F ? any : FromPairs<Rest, R & { [P in F]: V }>) : any) :
+  any;
+type FromArrays<K extends any[], V extends any[], R = {}> =
+  K extends [] ? Flat<R> :
+  K extends [infer K1, ...infer KR] ?
+    (V extends [infer V1, ...infer VR] ?
+      (K1 extends Keyword<infer F> ? (string extends F ? any : FromArrays<KR, VR, R & { [P in F]: V1 }>) : any) :
+    any) :
+  any;
 export declare class CljsSymbol extends CljsValue {
   constructor(...args: any[]);
   static [k: string]: any;
@@ -64,14 +124,17 @@ export declare class UUID extends CljsValue {
   static [k: string]: any;
   uuid: string;
 }
-export declare class PersistentArrayMap extends CljsColl {
+export declare class PersistentArrayMap<T = any> extends CljsMap<T> {
   constructor(...args: any[]);
-  static EMPTY: PersistentArrayMap;
+  // {}
+  static EMPTY: PersistentArrayMap<{}>;
   static [k: string]: any;
 }
-export declare class PersistentHashMap extends CljsColl {
+export declare class PersistentHashMap<T = any> extends CljsMap<T> {
   constructor(...args: any[]);
-  static EMPTY: PersistentHashMap;
+  static EMPTY: PersistentHashMap<{}>;
+  // a literal of more than 8 entries
+  static fromArrays<K extends any[], V extends Literal[]>(ks: [...K], vs: [...V]): PersistentHashMap<FromArrays<K, V>>;
   static [k: string]: any;
 }
 export declare class PersistentTreeMap extends CljsColl {
@@ -79,52 +142,52 @@ export declare class PersistentTreeMap extends CljsColl {
   static EMPTY: PersistentTreeMap;
   static [k: string]: any;
 }
-export declare class PersistentVector extends CljsColl {
+export declare class PersistentVector extends CljsNotMap {
   constructor(...args: any[]);
   static EMPTY: PersistentVector;
   static [k: string]: any;
 }
-export declare class PersistentHashSet extends CljsColl {
+export declare class PersistentHashSet extends CljsNotMap {
   constructor(...args: any[]);
   static EMPTY: PersistentHashSet;
   static [k: string]: any;
 }
-export declare class PersistentTreeSet extends CljsColl {
+export declare class PersistentTreeSet extends CljsNotMap {
   constructor(...args: any[]);
   static EMPTY: PersistentTreeSet;
   static [k: string]: any;
 }
-export declare class PersistentQueue extends CljsColl {
+export declare class PersistentQueue extends CljsNotMap {
   constructor(...args: any[]);
   static EMPTY: PersistentQueue;
   static [k: string]: any;
 }
-export declare class List extends CljsColl {
+export declare class List extends CljsNotMap {
   constructor(...args: any[]);
   static EMPTY: List;
   static [k: string]: any;
 }
-export declare class EmptyList extends CljsColl {
+export declare class EmptyList extends CljsNotMap {
   constructor(...args: any[]);
   static EMPTY: EmptyList;
   static [k: string]: any;
 }
-export declare class Cons extends CljsColl {
+export declare class Cons extends CljsNotMap {
   constructor(...args: any[]);
   static EMPTY: Cons;
   static [k: string]: any;
 }
-export declare class LazySeq extends CljsColl {
+export declare class LazySeq extends CljsNotMap {
   constructor(...args: any[]);
   static EMPTY: LazySeq;
   static [k: string]: any;
 }
-export declare class IndexedSeq extends CljsColl {
+export declare class IndexedSeq extends CljsNotMap {
   constructor(...args: any[]);
   static EMPTY: IndexedSeq;
   static [k: string]: any;
 }
-export declare class MapEntry extends CljsColl {
+export declare class MapEntry extends CljsNotMap {
   constructor(...args: any[]);
   static EMPTY: MapEntry;
   static [k: string]: any;
@@ -171,7 +234,9 @@ export type Core = {
   Keyword: typeof Keyword;
   Symbol: typeof CljsSymbol;
   UUID: typeof UUID;
-  PersistentArrayMap: typeof PersistentArrayMap;
+  // a literal of up to 8 entries: new PersistentArrayMap(null, n, [k1, v1, ...], null)
+  PersistentArrayMap: { new <A extends Literal[]>(meta: any, cnt: number, arr: [...A], hash: any): PersistentArrayMap<FromPairs<A>> } &
+    typeof PersistentArrayMap;
   PersistentHashMap: typeof PersistentHashMap;
   PersistentTreeMap: typeof PersistentTreeMap;
   PersistentVector: typeof PersistentVector;
@@ -223,6 +288,14 @@ export type Core = {
   identical_QMARK_: CljsFn<boolean>;
   boolean: CljsFn<boolean>;
   contains_QMARK_: CljsFn<boolean>;
+  // of a typed map its value's type (not checking the key, which the
+  // -lookup the compiler tries first does)
+  get: {
+    cljs$core$IFn$_invoke$arity$2<M, K>(m: M, k: K): LookupK<M, K>;
+    cljs$core$IFn$_invoke$arity$3<M, K, D>(m: M, k: K, nf: D): LookupK<M, K> | D;
+  } & CljsFn<any>;
+  // a map destructured, which a seq of keys and values (& {:keys [...]}) becomes
+  __destructure_map<M>(m: M): M;
   empty_QMARK_: CljsFn<boolean>;
   every_QMARK_: CljsFn<boolean>;
   not_any_QMARK_: CljsFn<boolean>;

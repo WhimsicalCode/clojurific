@@ -1356,7 +1356,7 @@
                (build "(defn ok [^[MouseEvent] e ^[my-pkg/Box] b ^[shapes/Circle] c ^[fn [MouseEvent] nil] on-click]
                          (let [^[js/HTMLCanvasElement] cv (.getElementById js/document \"c\")
                                ^[Map string [or number nil]] m (js/Map.)
-                               ^[{:x number :y [? string] \"a-b\" true}] p #js {:x 1 \"a-b\" true}
+                               ^[js {:x number :y [? string] \"a-b\" true}] p #js {:x 1 \"a-b\" true}
                                ^[ts \"Record<string, number>\"] r #js {}]
                            (.toUpperCase ^[or string number] e)
                            (.set m 1 (.-clientX e))
@@ -1389,7 +1389,7 @@
           (is (= [[2 "TS2678"] [6 "TS1360"] [7 "TS1360"] [8 "TS1360"] [9 "TS2322"] [10 "TS1360"] [13 "TS1360"]
                   [13 "TS1360"]]
                  (build "(defn mode [^[or :light :dark] m] (case m :light 1 :drak 2 3))
-                         (defn multi ([^[number] a] a) ([^[:a] a ^[{:x [? :y]}] b] [a b]))
+                         (defn multi ([^[number] a] a) ([^[:a] a ^[js {:x [? :y]}] b] [a b]))
                          (defn vari [^[string] s & more] (apply str s more))
                          (defn uses [x]
                            (mode :drak) (mode :dark) (mode x) (mode (if x :light :dark))
@@ -1401,12 +1401,49 @@
                          (def fixed-fn (fn ([a] a) ([^[string] a & more] a)))
                          (defn untagged-fixed [] (fixed 1) (fixed-fn 1) (fixed 1 2) (fixed-fn 1 2))")))
           (testing "a loop local is typed by its init's and recur's values"
-            (is (= [[6 "TS2678"]]
+            (is (= [[6 "TS2339"] [6 "TS2678"]]
                    (build "(defn f [xs]
-                             (loop [k :a xs xs]
+                             (loop [k :a m {:n 1} xs xs]
                                (if (seq xs)
-                                 (recur :b (rest xs))
-                                 (case k :a 1 :b 2 :c 3))))"))))
+                                 (recur :b {:n \"s\"} (rest xs))
+                                 [(.toUpperCase (:n m)) (case k :a 1 :b 2 :c 3)])))"))))
+          (testing "^[{...}] types a ClojureScript map's keywords' values: a tagged or literal map's lookups (keyword,
+                    get, destructuring, of a param or a let) are typed, a tag's unknown keys fail, and literals passed for a
+                    tagged param are checked"
+            (is (= [[3 "TS2678"] [4 "TS2339"] [5 "TS2345"] [9 "TS1360"] [10 "TS1360"] [11 "TS1360"] [12 "TS1360"]
+                    [15 "TS1360"] [17 "TS2339"] [19 "TS2551"]]
+                   (build "(defn theme [^[{:mode [or :light :dark] :size [? number]}] {:keys [mode size] :as opts}]
+                             (case mode :light 1 :drak 2 3)
+                             (.toUpperCase size)
+                             (:nope opts)
+                             (.toFixed (get opts :size) 1) (:nope (if size opts {})))
+                           (defn uses [m x]
+                             (theme {:mode :light})
+                             (theme {:mode :drak})
+                             (theme {:mode :dark :size \"big\"})
+                             (theme {:size 1})
+                             (theme {})
+                             (theme (assoc m :mode :dark))
+                             (theme {:mode (if x :light :dark) :size 1 :extra 2})
+                             (theme {:mode :drak :a 1 :b 2 :c 3 :d 4 :e 5 :f 6 :g 7 :h 8})
+                             (let [lit {:n 1}]
+                               (.toUpperCase (:n lit))
+                               (:other lit))
+                             (let [^[{:k string}] {:keys [k]} m] (.toFixed k 1)))"))))
+          (testing "an open map type (& any) may have other keys looked up, typed any"
+            (is (= [[3 "TS2678"] [4 "TS2339"]]
+                   (build "(defn f [^[{:mode [or :a :b] :n number & any}] {:keys [mode n other] :as m}]
+                             (case mode :a 1 :c 2 3)
+                             [(.toUpperCase n) (.toUpperCase other) (:x m) (get m :y)])"))))
+          (testing "a map type takes another tag's map with other keys, not another collection; literals' strings,
+                    numbers and booleans are of literal types; an empty closed map has no keys"
+            (is (= [[5 "TS1360"] [6 "TS1360"] [6 "TS1360"] [7 "TS2345"]]
+                   (build "(defn inner [^[{:mode [or :a :b] :n [? number]}] m] (:mode m))
+                           (defn outer [^[{:mode [or :a :b] :x number}] m ^[{:mode :a}] o] (inner m) (inner o))
+                           (defn lit [^[{:kind \"box\" :v 1 :ok true}] m] m)
+                           (defn uses [m] (lit {:kind \"box\" :v 1 :ok true}) (lit {:kind \"bag\" :v 1 :ok true})
+                             (inner []) (inner #{}) (inner (assoc m :mode :a)))
+                           (defn none [^[{}] m] (:nope m))"))))
           (testing "with :optimize-constants, whose keywords are constants of their literal types"
             (is (= [[2 "TS2678"] [3 "TS1360"]]
                    (build "(defn mode [^[or :light :dark] m] (case m :light 1 :drak 2 3))
@@ -1465,7 +1502,7 @@
                 (+ (System/currentTimeMillis) 1000))
               (is (= [20 "TS1360"] (last (build-ret))))))))
       (testing "an invalid type tag fails the compile, naming it"
-        (doseq [tag ["[fn string]" "[:nope string]" "[{:x [? string number]}]" "[nope/T]" "[ts \"*/\"]" "[or]" "[?]"]]
+        (doseq [tag ["[fn string]" "[:nope string]" "[{:x [? string number]}]" "[nope/T]" "[ts \"*/\"]" "[or]" "[?]" "[? string]" "[js string]" "[{\"a\" number}]" "[{& string}]" "[js {& any}]"]]
           (is (thrown-with-msg? clojure.lang.ExceptionInfo
                 (re-pattern (str "Invalid TypeScript type tag \\^" (java.util.regex.Pattern/quote tag)))
                 (try (build (str "(defn f [^" tag " x] (.-y x))"))

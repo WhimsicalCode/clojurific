@@ -258,7 +258,11 @@
       (if params
         (if (core/symbol? (first params))
           (recur (next params) (conj new-params (first params)) lets)
-          (core/let [gparam (gensym "p__")]
+          (core/let [;; with its ^[...] type tag, for :ts-check: of the
+                     ;; destructured map, and the param a call passes it
+                     gparam (core/cond-> (gensym "p__")
+                              (:param-tags (meta (first params)))
+                              (with-meta {:param-tags (:param-tags (meta (first params)))}))]
             (recur (next params) (conj new-params gparam)
                    (core/-> lets (conj (first params)) (conj gparam)))))
         `(~new-params
@@ -667,7 +671,9 @@
 
 (core/defn ^:private destmap*
   [pb bvec b v]
-  (core/let [gmap (gensym "map__")
+  (core/let [;; with the map's ^[...] type tag, for :ts-check's lookups
+             gmap (core/cond-> (gensym "map__")
+                    (:param-tags (meta b)) (with-meta {:param-tags (:param-tags (meta b))}))
              gtemp (gensym "temp__")
              defaults (:or b)
              defaults-as (:defaults b)

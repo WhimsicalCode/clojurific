@@ -795,8 +795,10 @@
      :ts-check's casts. The vector is a type: a symbol names one (a global,
      js/Name, or alias/Name of an npm require), with arguments it applies a
      generic ([Map string number]); [or a b] is a union, [fn [a b] r] a
-     function, a map an object type ({:x number :y [? string]}, ? making a
-     property optional), [ts \"...\"] TypeScript as is. nil is null,
+     function, a map a ClojureScript map's type of its keywords' values
+     ({:mode string :size [? number]}, ? making a key optional, & any
+     allowing others), [js {:x number}] a JavaScript object's, [ts \"...\"]
+     TypeScript as is. nil is null,
      strings, numbers, booleans and keywords (cljs.core.Keyword of the
      keyword) are literal types."
      [env tag]
@@ -821,24 +823,32 @@
                                     (esm-import-specifier lib))]
                          (str "import(" (pr-str spec) ")." (name sym)))
                        :else (bad sym))))
-           prop  (fn [k]
-                   (let [s (cond (and (keyword? k) (nil? (namespace k))) (name k)
-                                 (string? k) k
-                                 :else (bad k))]
-                     (if (re-matches #"[A-Za-z_$][\w$]*" s) s (pr-str s))))
+           ident #(if (re-matches #"[A-Za-z_$][\w$]*" %) % (pr-str %))
+           ;; a #js object's property, a ClojureScript map's keyword (its fqn)
+           prop  #(ident (cond (and (keyword? %) (nil? (namespace %))) (name %)
+                               (string? %) %
+                               :else (bad %)))
+           kprop #(ident (if (keyword? %) (subs (str %) 1) (bad %)))
+           obj   (fn [ty m prop]
+                   (str "{" (string/join ", "
+                              (for [[k v] (dissoc m '&)
+                                    :let [opt (and (vector? v) (= '? (first v)))]]
+                                (if (and opt (not= 2 (count v)))
+                                  (bad v)
+                                  (str (prop k) (when opt "?") ": " (ty (if opt (second v) v))))))
+                        "}"))
            ty    (fn ty [x]
                    (cond
                      (nil? x) "null"
                      (or (string? x) (boolean? x) (number? x)) (pr-str x)
                      (keyword? x) (str "CljfKeyword<" (pr-str (subs (str x) 1)) ">")
-                     (symbol? x) (if ('#{or fn ts ?} x) (bad x) (tname x))
-                     (map? x) (str "{" (string/join ", "
-                                         (for [[k v] x
-                                               :let [opt (and (vector? v) (= '? (first v)))]]
-                                           (if (and opt (not= 2 (count v)))
-                                             (bad v)
-                                             (str (prop k) (when opt "?") ": " (ty (if opt (second v) v))))))
-                                   "}")
+                     (symbol? x) (if ('#{or fn ts ? js} x) (bad x) (tname x))
+                     ;; a ClojureScript map's, open (& any: other keys may be
+                     ;; looked up) or not
+                     (map? x) (case (get x '& ::closed)
+                                ::closed (str "CljfMap<" (obj ty x kprop) ">")
+                                any (str "CljfOpenMap<" (obj ty x kprop) ">")
+                                (bad x))
                      (and (vector? x) (seq x))
                      (let [[h & args] x]
                        (case h
@@ -848,10 +858,15 @@
                                  (str "((" (string/join ", " (map-indexed #(str "p" %1 ": " (ty %2)) params))
                                       ") => " (ty ret) ")")
                                  (bad x)))
+                         js (if (and (= 1 (count args)) (map? (first args)) (not (contains? (first args) '&)))
+                              (obj ty (first args) prop)
+                              (bad x))
                          ;; on one line: the source map counts no newlines
                          ts (if (and (= 1 (count args)) (string? (first args)))
                                (str "(" (string/replace (first args) #"[\r\n\u2028\u2029]+" " ") ")")
                                (bad x))
+                         ;; only a map type's values are optional
+                         ? (bad x)
                          (cond
                            (nil? args) (ty h)
                            (symbol? h) (str (tname h) "<" (string/join ", " (map ty args)) ">")
