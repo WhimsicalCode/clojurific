@@ -34,19 +34,70 @@
 (defn- canonical ^String [f]
   (.getCanonicalPath (io/file f)))
 
+(def ^:private keyword-var
+  "A top-level var's declaration of a keyword's var, which the compiler
+  casts to its keyword's type (cljs.compiler/emit* :def): its local name and
+  type."
+  #"^var ([\w$]+) = /\*\* @type \{(CljfKeyword<\"(?:[^\"\\]|\\.)*\">)\} \*/ ")
+
+(defn- keyword-vars
+  "Of a compiled module's lines, the keywords' vars (keyword-var) whose type
+  holds: their local names' types. Not of one declared again (a def
+  redefining it, a declare's hoisted var) or set! in the module (the
+  compiler lists them, cljs.compiler/emit-esm-footer)."
+  [lines]
+  (let [types (into {} (keep #(when-let [[_ local t] (re-find keyword-var %)] [local t])) lines)]
+    (if (empty? types)
+      {}
+      (let [ident  #"[\w$]+"
+            decls  (frequencies
+                     (for [line lines
+                           :when (string/starts-with? line "var ")
+                           local (if (string/includes? line "=")
+                                   [(re-find ident (subs line 4))]
+                                   (re-seq ident (subs line 4)))]
+                       local))
+            set    (into #{}
+                     (for [line lines
+                           :when (string/starts-with? line "// cljf-ts-assigned: ")
+                           local (string/split (subs line (count "// cljf-ts-assigned: ")) #" ")]
+                       local))]
+        (into {} (remove (fn [[local]] (or (not= 1 (decls local)) (set local)))) types)))))
+
+(defn- module-type
+  "The type of the namespace object of compiled module js: its keywords'
+  vars' (keyword-vars) exports of their types, others any; any when it has
+  none."
+  [^File js]
+  (let [lines (when (.exists js) (string/split-lines (slurp js)))
+        types (keyword-vars lines)
+        props (when (seq types)
+                (for [line lines
+                      :when (string/starts-with? line "export {")
+                      [_ local export] (re-seq #"([\w$]+) as ([\w$]+)" line)
+                      :let [t (types local)]
+                      :when t]
+                  (str export ": " t ", ")))]
+    (if (seq props)
+      (str "{" (apply str props) "[k: string]: any}")
+      "any")))
+
 (defn- check-source
   "The copy of output module js (its lines, one for one) tsc checks: imports
   of other compiled modules (inside the output directory, but not the goog
-  shims) are any, as are top-level vars; relative imports of files outside
-  the output directory are absolute; cljs-npm-as: imports (:npm-interop
-  :shadow) import the package's namespace."
-  [^File js output shims ^File core-dts ^File constants-dts]
+  shims) are any but their keywords' vars (module-type of the module), as
+  are top-level vars but keywords'; relative imports of files outside the
+  output directory are absolute; cljs-npm-as: imports (:npm-interop :shadow)
+  import the package's namespace."
+  [^File js output shims ^File core-dts ^File constants-dts module-type]
   (let [parent (.getParentFile js)
         ;; cljs.core typed by ts_check_core.d.ts, its constants module by
         ;; the declarations constants-dts writes
         core   {(canonical (io/file output "cljs/core.js"))           [core-dts "Core"]
-                (canonical (io/file output "cljs/core/constants.js")) [constants-dts nil]}]
-    (->> (string/split (slurp js) #"\n" -1)
+                (canonical (io/file output "cljs/core/constants.js")) [constants-dts nil]}
+        lines  (string/split (slurp js) #"\n" -1)
+        typed  (keyword-vars lines)]
+    (->> lines
          ;; :npm-interop :shadow's imports, which the Vite plugin resolves:
          ;; an ES module's namespace, its default export if that's all it
          ;; exports, a CommonJS module's module.exports, as TypeScript's
@@ -70,13 +121,15 @@
 
                       ;; another compiled namespace
                       (and star (string/starts-with? target (str output File/separator)) (not (shims target)))
-                      (str "var " alias " = /** @type {any} */ (null);")
+                      (str "var " alias " = /** @type {" (module-type target) "} */ (null);")
                       ;; a JavaScript file of the sources, from the copy's directory
                       (not (string/starts-with? target (str output File/separator)))
                       (str "import " star alias " from " (json/write-str target :escape-slash false) ";")
                       :else line))
                   (cond-> line
-                    (string/starts-with? line "var ") (->> (str any-var))))))
+                    (and (string/starts-with? line "var ")
+                         (not (some-> (re-find keyword-var line) second typed)))
+                    (->> (str any-var))))))
          ;; only the copies are checked, not the JavaScript they import:
          ;; in place of the "Compiled by" comment, keeping lines
          (#(cons "// @ts-check" (rest %)))
@@ -179,6 +232,8 @@
                       _        (do (io/make-parents core-dts)
                                    (spit core-dts (slurp (io/resource "cljf/esm/ts_check_core.d.ts"))))
                       consts   (doto (io/file root "cljs-constants.d.ts") (->> (constants-dts (io/file output))))
+                      ;; of the modules the copies import, each read once
+                      mtype    (memoize #(module-type (io/file %)))
                       checked (into {}
                                 (keep (fn [{:keys [ns source-file]}]
                                         (let [^File js (output-file ns opts)]
@@ -186,7 +241,7 @@
                                             (let [rel  (subs (canonical js) (inc (count output)))
                                                   copy (io/file root rel)]
                                               (io/make-parents copy)
-                                              (spit copy (check-source js output shims core-dts consts))
+                                              (spit copy (check-source js output shims core-dts consts mtype))
                                               (let [m (io/file (str (.getPath js) ".map"))]
                                                 (when (.exists m)
                                                   (io/copy m (io/file (str (.getPath copy) ".map")))))

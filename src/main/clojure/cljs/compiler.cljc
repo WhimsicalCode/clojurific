@@ -1318,7 +1318,7 @@
              (pr-str define))))))
 
 (defmethod emit* :def
-  [{:keys [name var init env doc goog-define jsdoc export test var-ast]}]
+  [{:keys [name var init env doc goog-define jsdoc export test var-ast] ts-keyword :cljf.esm/ts-keyword}]
   ;; Under ESM a var without init, i.e. (declare ^:dynamic *x*), still needs
   ;; a binding other namespaces can import and set! with binding
   (when (and (not *esm-repl*) (nil? init) (not (:def-emits-var env)))
@@ -1353,7 +1353,11 @@
             (if (and goog-define (= :invoke (:op init)))
               ;; no override, the default value of (goog/define name default)
               (second (:args init))
-              init))))
+              ;; for :ts-check, a keyword's var is of its literal type
+              ;; (cljf.esm.ts-check types other vars any)
+              (if (and ts-keyword (:ts-check (:options @env/*compiler*)))
+                (list (str "/** @type {CljfKeyword<" (pr-str (subs (str ts-keyword) 1)) ">} */ (") init ")")
+                init)))))
       (when (:def-emits-var env)
         (emitln "; return (")
         (emits (merge
@@ -2645,7 +2649,14 @@
      names, the declarations of vars only defined in functions, setters and
      exports."
      [ns-name]
-     (let [{:keys [refs imported hoist exports dynamic self-import goog-lib-refs libs]} *esm*
+     (let [{:keys [refs imported hoist exports export-syms dynamic self-import goog-lib-refs libs]} *esm*
+           ;; for :ts-check, the vars defined as keywords set! in the
+           ;; namespace, whose casts don't hold (cljf.esm.ts-check)
+           assigned (when (:ts-check (:options @env/*compiler*))
+                      (let [defs (get-in @env/*compiler* [::ana/namespaces ns-name :defs])]
+                        (sort (for [[export sym] @export-syms
+                                    :when (:cljf.esm/ts-assigned (get defs (symbol (name sym))))]
+                                (get @exports export)))))
            exports (sort @exports)
            repl?   (:esm-repl (:options @env/*compiler*))]
        (when repl?
@@ -2662,6 +2673,8 @@
          (emit-esm-ns-import ns-name ns))
        (when (seq @hoist)
          (emitln "var " (string/join ", " (sort @hoist)) ";"))
+       (when (seq assigned)
+         (emitln "// cljf-ts-assigned: " (string/join " " assigned)))
        ;; imported bindings can't be assigned, set! of another namespace's var
        ;; is emitted as a call of one of these
        (doseq [export (sort @dynamic)]

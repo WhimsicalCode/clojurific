@@ -2157,6 +2157,16 @@ x                          (not (contains? ret :info)))
                 tag tag
                 dynamic impl/ANY_SYM
                 :else (:tag init-expr))
+          ;; the keyword of a def of a keyword literal or of another such
+          ;; var (not a dynamic one's, which binding rebinds), whose literal
+          ;; type :ts-check gives the var (cljs.compiler/emit* :def); not one
+          ;; whose name would end the cast's comment (*/)
+          ts-keyword (when-not dynamic
+                       (when-let [k (case (:op init-expr)
+                                      :const (when (keyword? (:val init-expr)) (:val init-expr))
+                                      :var (:cljf.esm/ts-keyword (:info init-expr))
+                                      nil)]
+                         (when-not (string/includes? (str k) "*/") k)))
           export-as (when-let [export-val (-> sym meta :export)]
                       (if (= true export-val) var-name export-val))
           doc (or (:doc args) (-> sym meta :doc))]
@@ -2202,6 +2212,8 @@ x                          (not (contains? ret :info)))
               {:protocol-symbol protocol-symbol
                :info (-> protocol-symbol meta :protocol-info)
                :impls #{}})
+            (when ts-keyword
+              {:cljf.esm/ts-keyword ts-keyword})
             ;; arities' ^[...] return type tags (:param-tags of their params
             ;; vector), by fixed arity or :variadic, nil for an untagged one,
             ;; when one is tagged, for :ts-check's casts of calls
@@ -2273,6 +2285,8 @@ x                          (not (contains? ret :info)))
          :jsdoc (:jsdoc sym-meta)}
         (when-let [goog-type (:goog-define sym-meta)]
           {:goog-define goog-type})
+        (when ts-keyword
+          {:cljf.esm/ts-keyword ts-keyword})
         (when (true? (:def-emits-var env))
           {:var-ast (var-ast env sym)})
         (when-some [test (:test sym-meta)]
@@ -2852,6 +2866,13 @@ x                          (not (contains? ret :info)))
                     (select-keys (-> vexpr :methods first) [:tag]))))))
           (when-not texpr
             (throw (error env "set! target must be a field or a symbol naming a var")))
+          ;; a var defined as a keyword that's assigned isn't of its literal
+          ;; type: :ts-check types it and the vars defined as it any (see
+          ;; cljs.compiler/emit-esm-footer)
+          (when (and (= :var (:op texpr)) (:cljf.esm/ts-keyword (:info texpr)))
+            (let [n (-> texpr :info :name)]
+              (swap! env/*compiler* update-in [::namespaces (symbol (namespace n)) :defs (symbol (name n))]
+                #(-> % (dissoc :cljf.esm/ts-keyword) (assoc :cljf.esm/ts-assigned true)))))
           (cond
             (and (not (:def-emits-var env))                 ;; non-REPL context
                  (some? ('#{*unchecked-if* *unchecked-arrays* *warn-on-infer*} target)))

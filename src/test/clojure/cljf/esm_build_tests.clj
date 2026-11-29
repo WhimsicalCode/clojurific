@@ -1501,6 +1501,51 @@
               (write-source! src 'test.ret-lib "(ns test.ret-lib)\n(defn el ^[string] [] \"div\")\n(defn kind [^[:c] k] k)"
                 (+ (System/currentTimeMillis) 1000))
               (is (= [20 "TS1360"] (last (build-ret))))))))
+      (testing "a def of a keyword, or of another such var, is of the keyword's literal type, in its namespace and
+                others; not a dynamic var, one set!, declared or defined again, or one whose name ends a comment"
+        (let [ms      (- (System/currentTimeMillis) 60000)
+              lib     (fn [a]
+                        (str "(ns test.kw-lib)\n(def mode-a " a ")\n(def mode-c :c)\n(def alias-a mode-a) (def alias-c mode-c)
+                              (def ^:dynamic *dyn* :c)
+                              (defn local [] (case mode-a :a 1 :zz 2 3))
+                              (def state :idle) (defn run [] (set! state :running))
+                              (declare fwd) (defn use-fwd [] fwd) (def fwd :a)
+                              (do (def twice 1) (def twice :a))
+                              (def comment-end :a*/b)
+                              (def after-set state)
+                              (def mutable :a) (defn put! [v] (set! mutable v)) (defn read [] (case mutable :b 1 2))
+                              (def text \"kept = 1\") (def kept :c)"))
+              sources (into {} [(write-source! src 'test.kw
+                                  "(ns test.kw (:require [test.kw-lib :as lib] [test.kw-mid :as mid]))
+                                   (defn mode [^[or :a :b] m] m)
+                                   (defn uses [] (mode lib/mode-a) (mode lib/alias-a) (mode mid/alias-a) (mode lib/*dyn*)
+                                     (mode lib/mode-c) (mode lib/alias-c) (mode lib/after-set) (mode lib/kept))"
+                                  ms)
+                                (write-source! src 'test.kw-lib (lib ":a") ms)
+                                (write-source! src 'test.kw-mid "(ns test.kw-mid (:require [test.kw-lib :as lib]))\n(def alias-a lib/mode-a)" ms)])
+              build   (fn [constants?]
+                        (reset! warnings [])
+                        (binding [esm/*generated-sources* sources
+                                  ana/*cljs-warning-handlers* [(fn [type env extra]
+                                                                 (when (= :ts-check type)
+                                                                   (swap! warnings conj [ana/*cljs-file* (:line env) (:message extra)])))]]
+                          (esm/build {:main 'test.kw :output-dir (str (io/file dir (str "out-kw-" constants?))) :watch-dirs [(str src)]
+                                      :optimize-constants constants? :ts-check {:tsc test-tsc}}))
+                        (mapv (fn [[file line message]] [(.getName (io/file (str file))) line (re-find #"TS\d+" message)])
+                          (sort-by (juxt (comp str first) second) @warnings)))]
+          (doseq [constants? [false true]]
+            (is (= [["test_kw-lib.cljs" 6 "TS2678"] ["test_kw.cljs" 4 "TS1360"] ["test_kw.cljs" 4 "TS1360"]
+                    ["test_kw.cljs" 4 "TS1360"]]
+                   (build constants?))
+                (str ":optimize-constants " constants?)))
+          (testing "the comment ending keyword's def isn't cast"
+            (is (not (string/includes? (slurp (io/file dir "out-kw-false" "test" "kw_lib.js")) "\"a*/b\">"))))
+          (testing "changing a keyword recompiles the vars defined as it and rechecks their uses"
+            (write-source! src 'test.kw-lib (lib ":c") (System/currentTimeMillis))
+            (is (= [["test_kw-lib.cljs" 6 "TS2678"] ["test_kw-lib.cljs" 6 "TS2678"] ["test_kw.cljs" 3 "TS1360"] ["test_kw.cljs" 3 "TS1360"]
+                    ["test_kw.cljs" 3 "TS1360"] ["test_kw.cljs" 4 "TS1360"] ["test_kw.cljs" 4 "TS1360"]
+                    ["test_kw.cljs" 4 "TS1360"]]
+                   (build false))))))
       (testing "an invalid type tag fails the compile, naming it"
         (doseq [tag ["[fn string]" "[:nope string]" "[{:x [? string number]}]" "[nope/T]" "[ts \"*/\"]" "[or]" "[?]" "[? string]" "[js string]" "[{\"a\" number}]" "[{& string}]" "[js {& any}]"]]
           (is (thrown-with-msg? clojure.lang.ExceptionInfo
