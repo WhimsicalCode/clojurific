@@ -1863,9 +1863,18 @@
           ;; recur assigns loop locals, and the tails an assigned binding
           (emits (if (or is-loop assign) "let " "const "))
           (emit binding) ; Binding will be treated as a var
-          (if assign
+          (cond
+            assign
             (do (emitln ";")
                 (emit assign))
+            ;; for :ts-check, a loop local declared uninitialized, which
+            ;; TypeScript (noImplicitAny) types by what's assigned to it where
+            ;; it's read: its init's and recur's values, not its init's alone
+            (and is-loop (:ts-check (:options @env/*compiler*)))
+            (do (emits "; ")
+                (emit binding)
+                (emitln " = " init ";"))
+            :else
             (emitln " = " init ";"))))
       (when is-loop (emitln "while(true){"))
       (emits expr)

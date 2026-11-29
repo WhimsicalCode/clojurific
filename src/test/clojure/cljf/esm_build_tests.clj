@@ -1400,6 +1400,13 @@
                          (defn fixed ([a] a) ([^[string] a & more] (apply str a more)))
                          (def fixed-fn (fn ([a] a) ([^[string] a & more] a)))
                          (defn untagged-fixed [] (fixed 1) (fixed-fn 1) (fixed 1 2) (fixed-fn 1 2))")))
+          (testing "a loop local is typed by its init's and recur's values"
+            (is (= [[6 "TS2678"]]
+                   (build "(defn f [xs]
+                             (loop [k :a xs xs]
+                               (if (seq xs)
+                                 (recur :b (rest xs))
+                                 (case k :a 1 :b 2 :c 3))))"))))
           (testing "with :optimize-constants, whose keywords are constants of their literal types"
             (is (= [[2 "TS2678"] [3 "TS1360"]]
                    (build "(defn mode [^[or :light :dark] m] (case m :light 1 :drak 2 3))
