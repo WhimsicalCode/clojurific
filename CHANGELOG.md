@@ -34,6 +34,7 @@ releases, see its [changelog](https://github.com/clojure/clojurescript/blob/mast
 - The Vite plugin's `ssrEntries` sometimes failed to start with `Namespace "goog.math.Long" already declared`: a late file event of the first compile's Closure Library modules (`goog-lib`) made Vite invalidate them while the entry was first imported, and the ssr environment's runner ran them a second time in the same `goog` global. The dev server no longer watches `goog-lib`, whose files are generated from the classpath and never change.
 - A build bundling no pages or entries (`entries: []`) leaves Vite's input unset rather than empty, which `@cloudflare/vite-plugin` took for a client build without inputs.
 - `#x` passes a `:key` that is a call of `cljs.core/str`, such as `(str "item-" id)`, to the JSX runtime as it is, without the `?? undefined` that turns a nil key into none. A `str` call is never nil, and `:ts-check` reported the check unreachable (TS2869) for the string concatenation `str` compiles to, so such a key needed a `^js` local.
+- `:ts-check` lost the types of values flowing through the temporaries the compiler declares uninitialized and assigns in an expression, such as `some->`'s, `doto`'s or `or`'s in a `let` binding: TypeScript typed `let G__1;` `any`, so `(let [f (some-> e .-dataTransfer .-files)] ...)` of an `^[Event]` local wasn't reported. Its tsconfig turns on `noImplicitAny`, which types such a temporary by what's assigned to it, and drops the implicit-any diagnostics of untyped ClojureScript values.
 
 ## 0.12.16 [2026-11-24]
 

@@ -100,10 +100,12 @@
 (defn- noise?
   "Diagnostics of the output's shape rather than of interop: properties
   ClojureScript adds (cljs$core$IFn$_invoke$arity$2, protocol methods),
-  whose names are munged, and comma expressions the compiler emits for
-  let-bound arguments."
+  whose names are munged, comma expressions the compiler emits for
+  let-bound arguments, and the implicit anys of untyped ClojureScript values
+  noImplicitAny reports."
   [{:keys [code message]}]
   (or (= "TS2695" code)
+      (and (string/starts-with? code "TS7") (string/includes? message "implicitly"))
       (and (#{"TS2339" "TS2551"} code)
            (re-find #"^Property '[^']*\$[^']*' does not exist" message))))
 
@@ -187,6 +189,11 @@
                   (spit config
                     (json/write-str
                       (cond-> {:compilerOptions {:allowJs true :checkJs false :noEmit true :strict false :skipLibCheck true
+                                                 ;; types the temporaries the compiler declares
+                                                 ;; uninitialized (let G__1;) by what's assigned
+                                                 ;; to them, such as some->'s in a let binding,
+                                                 ;; which are otherwise any
+                                                 :noImplicitAny true
                                                  :target "es2022" :module "esnext" :moduleResolution "bundler"
                                                  :lib ["esnext" "dom" "dom.iterable"]
                                                  ;; the copies' relative imports of the goog shims

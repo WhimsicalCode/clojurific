@@ -1373,7 +1373,15 @@
         (testing "a ^[:fn ...] local's calls are checked"
           (is (= [[3 "TS2345"] [3 "TS2554"]]
                  (build "(defn f [^[:fn [MouseEvent] void] cb ^[MouseEvent] e] (cb e)
-                           (cb 1) (cb e e))")))))
+                           (cb 1) (cb e e))"))))
+        (testing "values threaded through some-> in a let binding, whose temporaries the compiler declares
+                  uninitialized, stay typed"
+          (is (= [[3 "TS2339"] [4 "TS2339"]]
+                 (build "(defn f [^[Event] e ^[HTMLElement] el]
+                           (let [t (some-> e .-dataTransfer .-files)
+                                 h (some-> (.-firstElementChild el) .-offsetHeight)
+                                 n (some-> el .-firstElementChild .-tagName)]
+                             [t h n]))")))))
       (testing "a params vector's ^[...] tag is its return type: the body's returns are checked against it and
                 calls of its arity are cast to it, of single, multi-arity and variadic defns, other namespaces' (from
                 their analysis) and fn literals"
