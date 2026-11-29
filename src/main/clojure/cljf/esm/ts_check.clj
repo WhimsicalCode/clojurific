@@ -304,10 +304,15 @@
            :diagnostics
            (vec
              (for [l lines
-                   :let [[_ file line col code message] (re-matches diagnostic l)]
-                   :when (and code (not (noise? {:code code :message message})))]
-               (let [path (some->> file (io/file root) canonical)
-                     {:keys [ns ^File js source-file]} (checked path)
+                   :let [[_ file line col code message] (re-matches diagnostic l)
+                         path (some->> file (io/file root) canonical)]
+                   :when (and code (not (noise? {:code code :message message}))
+                              ;; not another namespace's copy, one an alias's
+                              ;; import() type brought in: its check reports
+                              ;; its own
+                              (not (and path (not (checked path)) (string/ends-with? path ".js")
+                                        (string/starts-with? path (str (canonical root) File/separator)))))]
+               (let [{:keys [ns ^File js source-file]} (checked path)
                      line (some-> line Long/parseLong)
                      col  (some-> col Long/parseLong)]
                  (cond

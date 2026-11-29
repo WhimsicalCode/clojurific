@@ -87,7 +87,9 @@
     :self-import   (atom false)
     :goog-lib-refs (atom #{})
     :libs          (atom {})
-    :export-syms   (atom {})}))
+    :export-syms   (atom {})
+    ;; cljf.x/defalias's, by name: their tags, and :ts-check's types
+    :ts-aliases    (atom (sorted-map))}))
 
 (def ^:dynamic *esm-emitting*
   "True while emitting (not analyzing) a module. Var munging only switches
@@ -787,7 +789,7 @@
 
 (defmethod emit* :no-op [m])
 
-#?(:clj (declare esm-import-specifier))
+#?(:clj (declare esm-import-specifier esm-ns-path))
 
 #?(:clj
    (defn- ts-type
@@ -804,12 +806,22 @@
      [env tag]
      (let [bad   #(throw (ana/error env (str "Invalid TypeScript type tag ^" (pr-str tag)
                                           (when (not= % tag) (str ", at " (pr-str %))))))
+           ;; a cljf.x/defalias of namespace ns: its name in the namespace
+           ;; compiled, else its module's export
+           alias (fn [ns sym]
+                   (when (contains? (get-in @env/*compiler* [::ana/namespaces ns :cljf.esm/ts-aliases])
+                           (symbol (name sym)))
+                     (if (= ns ana/*cljs-ns*)
+                       (name sym)
+                       (str "import(" (pr-str (esm-ns-path ana/*cljs-ns* ns)) ")." (name sym)))))
            tname (fn [sym]
                    (let [ns (namespace sym)
                          lib (when (and ns (not= "js" ns)) (ana/resolve-ns-alias env ns nil))]
                      (cond
-                       (nil? ns) (name sym)
+                       (nil? ns) (or (alias (-> env :ns :name) sym) (name sym))
                        (= "js" ns) (name sym)
+                       (and lib (contains? (::ana/namespaces @env/*compiler*) lib))
+                       (or (alias lib sym) (bad sym))
                        (and lib (ana/node-module-dep? lib) (nil? (second (ana/lib&sublib lib)))
                             ;; relative to the namespace's file: only in it
                             (or (= (-> env :ns :name) ana/*cljs-ns*)
@@ -938,6 +950,31 @@
             (:param-tags m) (:param-tags m)
             (= 'js (:tag m)) 'js))
         [(meta form) (meta binding)]))
+
+(defn- ts-fn-tag?
+  "Whether a local's :ts-check tag, at line of the namespace compiled, is a
+  function's, [fn ...], or names a cljf.x/defalias of one: of a namespace
+  required, or of the namespace above line (its emitting lags behind
+  analyzing the defaliases after it)."
+  [line tag]
+  (loop [ns ana/*cljs-ns* tag tag seen #{}]
+    (let [sym (cond (symbol? tag) tag
+                    (and (vector? tag) (== 1 (count tag)) (symbol? (first tag))) (first tag))
+          ans (when sym
+                (if-let [a (namespace sym)]
+                  (ana/resolve-ns-alias {:ns (get-in @env/*compiler* [::ana/namespaces ns])} a nil)
+                  ns))
+          n   (when sym (symbol (name sym)))
+          own (get-in @env/*compiler* [::ana/namespaces ans])]
+      (cond
+        (and (vector? tag) (= 'fn (first tag))) true
+        (and ans (not (seen [ans n]))
+             (contains? (:cljf.esm/ts-aliases own) n)
+             (or (not= ans ana/*cljs-ns*)
+                 (when-let [l (get-in own [:cljf.esm/ts-alias-lines n])]
+                   (and line (< l line)))))
+        (recur ans (get-in own [:cljf.esm/ts-aliases n]) (conj seen [ans n]))
+        :else false))))
 
 (defn emit-var
   [{:keys [info env form] :as ast}]
@@ -2061,11 +2098,11 @@
         ns (:ns info)
         ftag (ana/infer-tag env f)
         js? (or (= ns 'js) (= ns 'Math) (:foreign info)) ;; foreign - i.e. global / Node.js library
-        ;; a local whose type tag is a function, ^[fn ...], is one: called
-        ;; directly, which :ts-check checks the arguments of (not .call's)
+        ;; a local whose type tag is a function, ^[fn ...] or an alias of
+        ;; one, is one: called directly, which :ts-check checks the
+        ;; arguments of (not .call's)
         ts-fn? (and (= :local (:op f))
-                    (let [tag (local-ts-tag (:form f) (-> f :info :name))]
-                      (and (vector? tag) (= 'fn (first tag)))))
+                    (ts-fn-tag? (:line env) (local-ts-tag (:form f) (-> f :info :name))))
         goog? (when ns
                 (or (= ns 'goog)
                     (when-let [ns-str (str ns)]
@@ -2615,7 +2652,8 @@
 #?(:clj
    (defn esm-dts
      "TypeScript declarations of the exports of namespace ns-name, so that
-     TypeScript code can import ClojureScript modules."
+     TypeScript code can import ClojureScript modules, and of its
+     cljf.x/defaliases, any: their typedefs' types are :ts-check's."
      [ns-name export-syms]
      (let [defs (get-in @env/*compiler* [::ana/namespaces ns-name :defs])
            doc  (fn [{:keys [doc]}]
@@ -2626,22 +2664,25 @@
                          " */\n")))]
        (apply str
          "// TypeScript declarations of ClojureScript namespace " ns-name "\n"
-         (for [[export sym] (sort export-syms)
-               :let [info (get defs (symbol (name sym)))]]
-           (str (doc info)
-             (if (and (:fn-var info) (seq (:method-params info)))
-               (apply str
-                 (for [params (:method-params info)
-                       :let [variadic? (and (:variadic? info)
-                                            (> (count params) (or (:max-fixed-arity info) 0)))
-                             fixed     (if variadic? (butlast params) params)]]
-                   (str "export declare function " export "("
-                        (string/join ", "
-                          (concat
-                            (map-indexed (fn [i p] (str (dts-param p i) ": any")) fixed)
-                            (when variadic? ["...rest: any[]"])))
-                        "): any;\n")))
-               (str "export declare const " export ": any;\n"))))))))
+         (concat
+           (for [n (sort (keys (get-in @env/*compiler* [::ana/namespaces ns-name :cljf.esm/ts-aliases])))]
+             (str "export type " n " = any;\n"))
+           (for [[export sym] (sort export-syms)
+                 :let [info (get defs (symbol (name sym)))]]
+             (str (doc info)
+               (if (and (:fn-var info) (seq (:method-params info)))
+                 (apply str
+                   (for [params (:method-params info)
+                         :let [variadic? (and (:variadic? info)
+                                              (> (count params) (or (:max-fixed-arity info) 0)))
+                               fixed     (if variadic? (butlast params) params)]]
+                     (str "export declare function " export "("
+                          (string/join ", "
+                            (concat
+                              (map-indexed (fn [i p] (str (dts-param p i) ": any")) fixed)
+                              (when variadic? ["...rest: any[]"])))
+                          "): any;\n")))
+                 (str "export declare const " export ": any;\n")))))))))
 
 #?(:clj
    (defn emit-esm-footer
@@ -2649,7 +2690,7 @@
      names, the declarations of vars only defined in functions, setters and
      exports."
      [ns-name]
-     (let [{:keys [refs imported hoist exports export-syms dynamic self-import goog-lib-refs libs]} *esm*
+     (let [{:keys [refs imported hoist exports export-syms dynamic self-import goog-lib-refs libs ts-aliases]} *esm*
            ;; for :ts-check, the vars defined as keywords set! in the
            ;; namespace, whose casts don't hold (cljf.esm.ts-check)
            assigned (when (:ts-check (:options @env/*compiler*))
@@ -2675,6 +2716,12 @@
          (emitln "var " (string/join ", " (sort @hoist)) ";"))
        (when (seq assigned)
          (emitln "// cljf-ts-assigned: " (string/join " " assigned)))
+       ;; the namespace's cljf.x/defaliases are those it defines now
+       (when ts-aliases
+         (swap! env/*compiler* assoc-in [::ana/namespaces ns-name :cljf.esm/ts-aliases]
+           (not-empty (into {} (map (fn [[n {:keys [tag]}]] [n tag])) @ts-aliases)))
+         (doseq [[n {:keys [type]}] @ts-aliases :when type]
+           (emitln "/** @typedef {" type "} " n " */")))
        ;; imported bindings can't be assigned, set! of another namespace's var
        ;; is emitted as a call of one of these
        (doseq [export (sort @dynamic)]
@@ -2929,6 +2976,10 @@
                                            (= "cljc" ext))
                                        'cljs.core$macros
                                        ns-name)]
+                         ;; its cljf.x/defaliases are those this compile
+                         ;; defines (each before its uses), not the last's
+                         (swap! env/*compiler* update-in [::ana/namespaces (:name ast)]
+                           dissoc :cljf.esm/ts-aliases :cljf.esm/ts-alias-lines)
                          (emit ast)
                          (recur (rest forms) ns-name (into deps (:deps ast))))
 

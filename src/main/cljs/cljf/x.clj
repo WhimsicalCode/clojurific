@@ -64,3 +64,49 @@
              (~'class* ~name ~base ~@(if ctor (cons ctor-params ctor-body) [nil])))
            ~@(when (seq forms)
                [`(cljs.core/extend-type ~name ~@forms)]))))))
+
+(defmacro defalias
+  "(defalias Name tag)
+
+  Names a :ts-check type tag, ^[...]: ^[Name] in the namespace, ^[alias/Name]
+  where it's required, is the tag's type. Any tag can be named: a union of
+  keywords, a ClojureScript map's or a JavaScript object's type, a function's.
+  An alias can name others.
+
+    (defalias Mode [or :light :dark])
+    (defalias Theme {:mode Mode :size [? number]})
+    (defn theme [^[Theme] t] ...)
+
+  Emits no code: with :ts-check, a JSDoc @typedef TypeScript exports from the
+  namespace's module. Clojure loading a .cljc file does nothing with it."
+  [name tag]
+  (when-not (and (simple-symbol? name) (re-matches #"[A-Za-z_$][\w$]*" (str name))
+                 ;; TypeScript's own types and reserved words, which a typedef
+                 ;; or a .d.ts type can't be named
+                 (not ('#{any unknown never void undefined null object string number boolean bigint symbol
+                          break case catch class const continue debugger default delete do else enum
+                          export extends false finally for function if implements import in instanceof
+                          interface let new package private protected public return static super switch
+                          this throw true try typeof var while with yield}
+                       name)))
+    (throw (ex-info (str "defalias: a name is a symbol of a TypeScript identifier, not a predefined"
+                         " type's or a reserved word, got " (pr-str name))
+                    {:name name})))
+  ;; ClojureScript's &env has its :ns, Clojure's is the locals: Clojure
+  ;; doesn't load the compiler for it
+  (when (:ns &env)
+    (let [compiler @(requiring-resolve 'cljs.env/*compiler*)]
+      ;; for the tags after it, and the module's footer, which emits the
+      ;; typedefs (cljs.compiler/emit-esm-footer)
+      (swap! compiler update-in [:cljs.analyzer/namespaces @(requiring-resolve 'cljs.analyzer/*cljs-ns*)]
+        #(-> %
+             (assoc-in [:cljf.esm/ts-aliases name] tag)
+             ;; a function's alias makes calls below it direct (cljs.compiler/ts-fn-tag?)
+             (assoc-in [:cljf.esm/ts-alias-lines name] (:line (meta &form)))))
+      (when-let [aliases (:ts-aliases @(requiring-resolve 'cljs.compiler/*esm*))]
+        (swap! aliases assoc name
+          {:tag  tag
+           ;; a tag's vector: a map, a name or a keyword is one alone
+           :type (when (:ts-check (:options @compiler))
+                   (@(requiring-resolve 'cljs.compiler/ts-type) &env (if (vector? tag) tag [tag])))}))))
+  nil)

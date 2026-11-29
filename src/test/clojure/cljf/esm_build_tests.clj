@@ -1546,6 +1546,70 @@
                     ["test_kw.cljs" 3 "TS1360"] ["test_kw.cljs" 4 "TS1360"] ["test_kw.cljs" 4 "TS1360"]
                     ["test_kw.cljs" 4 "TS1360"]]
                    (build false))))))
+      (testing "a cljf.x/defalias names a tag, in its namespace and where it's required; changing it rechecks its
+                uses, an unknown one fails the compile"
+        (let [ms      (- (System/currentTimeMillis) 60000)
+              lib     (fn [mode]
+                        (str "(ns test.al-lib (:require [cljf.x :refer [defalias]]))
+                              (defalias Mode " mode ")
+                              (defalias Theme {:mode Mode :size [? number]})
+                              (defalias Point [js {:x number}])
+                              (defn theme [^[Theme] t] (case (:mode t) :light 1 :drak 2 3))
+                              (defn label ^[Mode] [x] (if x :light :dark))
+                              (defalias Handler [fn [string] number])
+                              (defalias Off false)
+                              (defalias Nil nil)
+                              (defn k [^[Later] f] (f 1))
+                              (defalias Later [fn [string] number])
+                              (defn k2 [^[Handler] f] (f 1))"))
+              uses    "(ns test.al (:require [test.al-lib :as lib] [test.al-lib :as-alias l]))
+                       (defn uses [^[lib/Point] p]
+                         (.toUpperCase (.-x p))
+                         (lib/theme {:mode :dim})
+                         (lib/theme {:mode :dark :size 2}))
+                       (defn h [^[lib/Handler] f ^[lib/Off] o ^[lib/Nil] n] [(f 1) (.-x o) (.-x n)])
+                       (defn h2 [^[l/Handler] f] (f 2))"
+              build   (fn [al al-lib ms]
+                        (reset! warnings [])
+                        (binding [esm/*generated-sources* (into {} [(write-source! src 'test.al al ms)
+                                                                    (write-source! src 'test.al-lib al-lib ms)])
+                                  ana/*cljs-warning-handlers* [(fn [type env extra]
+                                                                 (when (= :ts-check type)
+                                                                   (swap! warnings conj [ana/*cljs-file* (:line env) (:message extra)])))]]
+                          (esm/build {:main 'test.al :output-dir (str (io/file dir "out-al")) :watch-dirs [(str src)]
+                                      :ts-check {:tsc test-tsc}}))
+                        (mapv (fn [[file line message]] [(.getName (io/file (str file))) line (re-find #"TS\d+" message)])
+                          (sort-by (juxt (comp str first) second) @warnings)))
+              cause   (fn [f] (try (f) nil
+                                   (catch Exception e
+                                     (some #(re-find #"Invalid TypeScript type tag [^\s,]+|defalias: [^,]+" (str (ex-message %)))
+                                       (take-while some? (iterate ex-cause e))))))]
+          ;; a function alias of the namespace calls directly below it (k2),
+          ;; not above it (k), in every compile
+          (is (= [["test_al-lib.cljs" 5 "TS2678"] ["test_al-lib.cljs" 12 "TS2345"] ["test_al.cljs" 3 "TS2339"]
+                  ["test_al.cljs" 4 "TS1360"] ["test_al.cljs" 6 "TS2345"] ["test_al.cljs" 6 "TS2339"]
+                  ["test_al.cljs" 6 "TS2531"] ["test_al.cljs" 7 "TS2345"]]
+                 (build uses (lib "[or :light :dark]") ms)))
+          (testing "the .d.ts exports the aliases, as any"
+            (is (string/includes? (slurp (io/file dir "out-al" "test" "al_lib.d.ts"))
+                  "export type Handler = any;\nexport type Later = any;\nexport type Mode = any;\nexport type Nil = any;\nexport type Off = any;\n")))
+          (testing "changing an alias rechecks its uses in other namespaces"
+            (is (= [["test_al-lib.cljs" 5 "TS2678"] ["test_al-lib.cljs" 6 "TS2322"] ["test_al-lib.cljs" 12 "TS2345"]
+                    ["test_al.cljs" 3 "TS2339"] ["test_al.cljs" 5 "TS1360"] ["test_al.cljs" 6 "TS2345"]
+                    ["test_al.cljs" 6 "TS2339"] ["test_al.cljs" 6 "TS2531"] ["test_al.cljs" 7 "TS2345"]]
+                   (build uses (lib "[or :light :dim]") (System/currentTimeMillis)))))
+          (is (= "Invalid TypeScript type tag ^[lib/Nope]"
+                 (cause #(build "(ns test.al (:require [test.al-lib :as lib]))\n(defn f [^[lib/Nope] x] x)"
+                                (lib ":a") (+ (System/currentTimeMillis) 1000)))))
+          (is (= "defalias: a name is a symbol of a TypeScript identifier"
+                 (cause #(build uses "(ns test.al-lib (:require [cljf.x :refer [defalias]]))\n(defalias my-mode number)"
+                                (+ (System/currentTimeMillis) 2000)))))
+          (is (= "defalias: a name is a symbol of a TypeScript identifier"
+                 (cause #(build uses "(ns test.al-lib (:require [cljf.x :refer [defalias]]))\n(defalias string number)"
+                                (+ (System/currentTimeMillis) 3000)))))
+          (is (= "defalias: a name is a symbol of a TypeScript identifier"
+                 (cause #(build uses "(ns test.al-lib (:require [cljf.x :refer [defalias]]))\n(defalias class number)"
+                                (+ (System/currentTimeMillis) 4000)))))))
       (testing "an invalid type tag fails the compile, naming it"
         (doseq [tag ["[fn string]" "[:nope string]" "[{:x [? string number]}]" "[nope/T]" "[ts \"*/\"]" "[or]" "[?]" "[? string]" "[js string]" "[{\"a\" number}]" "[{& string}]" "[js {& any}]"]]
           (is (thrown-with-msg? clojure.lang.ExceptionInfo
@@ -1645,15 +1709,16 @@
           src    (doto (io/file dir "src" "w") .mkdirs)
           a      (io/file src "a.cljs")
           now    (System/currentTimeMillis)
+          alias  "(defalias Mode [or :x])\n"
+          b-src  "(ns w.b (:require [w.a :as a]))\n(defn g [^[a/Mode] m] [m (.setAttribute (.createElement js/document \"a\") \"role\" :b)])\n"
           events (atom [])
           wait   (fn [pred]
                    (loop [n 0]
                      (or (some #(when (pred %) %) @events)
                          (when (< n 1800) (Thread/sleep 100) (recur (inc n))))))]
-      (spit a "(ns w.a)\n(defn f [] (.querySelectr js/document \"a\"))\n")
+      (spit a (str "(ns w.a (:require [cljf.x :refer [defalias]]))\n(defn f [] (.querySelectr js/document \"a\"))\n" alias))
       (.setLastModified a (- now 60000))
-      (spit (io/file src "b.cljs")
-        "(ns w.b (:require [w.a]))\n(defn g [] (.setAttribute (.createElement js/document \"a\") \"role\" :b))\n")
+      (spit (io/file src "b.cljs") b-src)
       (with-redefs [esm/event! (fn [type m] (swap! events conj (assoc m :type type)))]
         (let [watch (future
                       ;; the sources aren't on the classpath
@@ -1674,7 +1739,7 @@
                 (is (empty? (:outstanding (wait #(= "compiled" (:type %))))))))
             (testing "a recompile checks the namespaces it wrote, the others' problems stay"
               (reset! events [])
-              (spit a "(ns w.a)\n(defn f [] (.querySelector js/document \"a\"))\n")
+              (spit a (str "(ns w.a (:require [cljf.x :refer [defalias]]))\n(defn f [] (.querySelector js/document \"a\"))\n" alias))
               (.setLastModified a now)
               (let [checked (wait #(= "ts-check" (:type %)))]
                 (is (= 1 (:checked checked)))
@@ -1683,9 +1748,17 @@
                 (is (empty? (:outstanding (wait #(= "compiled" (:type %))))))))
             (testing "the problems of a namespace that left the build go"
               (reset! events [])
-              (spit a "(ns w.a)\n(defn f [] (.querySelectr js/document \"a\"))\n")
+              (spit a (str "(ns w.a (:require [cljf.x :refer [defalias]]))\n(defn f [] (.querySelectr js/document \"a\"))\n" alias))
               (.setLastModified a (+ now 2000))
               (is (= [[2 "TS2345"] [2 "TS2551"]] (lines (wait #(= "ts-check" (:type %))))))
+              (testing "checking a namespace alone doesn't report the errors of another's its alias types import"
+                (reset! events [])
+                (let [b (io/file src "b.cljs")]
+                  (spit b (str b-src ";\n"))
+                  (.setLastModified b (+ now 3000)))
+                (let [checked (wait #(= "ts-check" (:type %)))]
+                  (is (= 1 (:checked checked)))
+                  (is (= [[2 "TS2345"] [2 "TS2551"]] (lines checked)))))
               (reset! events [])
               (let [b (io/file src "b.cljs")]
                 (spit b "(ns w.b)\n(defn g [] (.setAttribute (.createElement js/document \"a\") \"role\" \"b\"))\n")

@@ -449,10 +449,10 @@
   depends on: its vars (cljs.test's run-tests lists a namespace's tests) and
   arities of fns invoked directly under :static-fns, and their ^[...] return
   and param type tags, which :ts-check casts calls to and checks their
-  arguments against, and the keywords of vars defined as one, which it
-  types them and the vars defined as them by."
+  arguments against, the keywords of vars defined as one, which it types
+  them and the vars defined as them by, and its cljf.x/defalias types."
   [ns-analysis]
-  (into {}
+  (into {:cljf.esm/ts-aliases (:cljf.esm/ts-aliases ns-analysis)}
     (map (fn [[sym v]]
            [sym (-> (select-keys v [:fn-var :variadic? :max-fixed-arity :dynamic
                                     :protocol-symbol :protocol :cljf.esm/ts-returns :cljf.esm/ts-params
