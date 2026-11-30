@@ -1270,14 +1270,21 @@
                                     (lib/hi2 \"x\")
                                     (lib/hi2 1)
                                     (lib/hi3 1)
+                                    (lib/dflt2 \"x\")
+                                    (lib/sub-f \"x\")
+                                    (lib/rel-f \"x\")
                                     (.getDomain u)))"
                                (- (System/currentTimeMillis) 60000))
                              ;; a def of an npm module's function, typed by it
                              ;; in other namespaces, and called directly
                              (write-source! src 'test.ts-lib
-                               "(ns test.ts-lib (:require [\"my-pkg\" :as my-pkg] [test.ts-ext]))
+                               "(ns test.ts-lib (:require [\"my-pkg\" :as my-pkg] [test.ts-ext]
+                                                         [\"my-pkg2\" :default dflt] [\"my-pkg2$sub\" :as sub] [\"./rel.js\" :as rel]))
                                 (def hi2 my-pkg/hi)
-                                (def ^js hi3 my-pkg/hi)"
+                                (def ^js hi3 my-pkg/hi)
+                                (def dflt2 dflt)
+                                (def sub-f sub/f)
+                                (def rel-f rel/f)"
                                (- (System/currentTimeMillis) 60000))
                              ;; a library's (not of the source directories),
                              ;; whose globals the project may not declare
@@ -1287,8 +1294,12 @@
           ts       (doto (io/file dir "ts") .mkdirs)
           _        (spit (io/file ts "globals.d.ts") "declare const Analytics: { track(event: string): void };\n")
           _        (spit (io/file ts "my-pkg.ts") "export function hi(n: number): string { return String(n); }\n")
+          _        (spit (io/file ts "my-pkg2.ts")
+                     (str "export default function (n: number): string { return String(n); }\n"
+                          "export const sub = { f(n: number): string { return String(n); } };\n"))
+          _        (spit (io/file src "rel.js") "/** @param {number} n */\nexport function f(n) { return n; }\n")
           _        (spit (io/file ts "tsconfig.json")
-                     "{\"compilerOptions\": {\"paths\": {\"my-pkg\": [\"./my-pkg.ts\"]}}, \"include\": [\"globals.d.ts\"]}")
+                     "{\"compilerOptions\": {\"paths\": {\"my-pkg\": [\"./my-pkg.ts\"], \"my-pkg2\": [\"./my-pkg2.ts\"]}}, \"include\": [\"globals.d.ts\"]}")
           warnings (atom [])]
       (binding [esm/*generated-sources* sources
                 ana/*cljs-warning-handlers* [(fn [type env extra]
@@ -1299,9 +1310,10 @@
       (testing "interop TypeScript types fails at its line, ClojureScript (records, core fns) and ^js
                 locals don't (a local of an npm call's result does), keywords and maps aren't strings or options
                 objects (vectors are iterables, str a string), a def of an npm function is typed
-                by it in other namespaces (lib/hi2, not a ^js one, nor a library's), with :tsconfig's paths and declarations; a missing default export fails at
+                by it in other namespaces (lib/hi2, of a default export, a sublib or a relative JavaScript
+                file too, not a ^js one, nor a library's), with :tsconfig's paths and declarations; a missing default export fails at
                 its import (no ClojureScript line)"
-        (is (= [[nil "TS1192"] [10 "TS2345"] [11 "TS2554"] [12 "TS2339"] [14 "TS2345"] [15 "TS2345"] [18 "TS2339"] [19 "TS2345"] [20 "TS2769"] [22 "TS2345"] [23 "TS2559"] [28 "TS2345"]]
+        (is (= [[nil "TS1192"] [10 "TS2345"] [11 "TS2554"] [12 "TS2339"] [14 "TS2345"] [15 "TS2345"] [18 "TS2339"] [19 "TS2345"] [20 "TS2769"] [22 "TS2345"] [23 "TS2559"] [28 "TS2345"] [31 "TS2345"] [32 "TS2345"] [33 "TS2345"]]
                (mapv (fn [[line message]] [line (re-find #"TS\d+" message)]) (sort @warnings))))
         (testing "with a null this, as other calls, which only the check's copy calls directly"
           (is (re-find #"\.hi2\.call\(/\* cljf-ts-call \*/ null,\"x\"\)" (slurp (io/file dir "out" "test" "ts.js"))))))
@@ -1312,11 +1324,11 @@
                                                 (fn [type env extra]
                                                   (when (= :ts-check type)
                                                     (swap! warnings conj [(:line env) (:message extra)]))))]
-          (is (thrown-with-msg? clojure.lang.ExceptionInfo #":ts-check: 12 TypeScript errors"
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #":ts-check: 15 TypeScript errors"
                 (esm/build {:main 'test.ts :output-dir (str (io/file dir "out")) :watch-dirs [(str src)]
                             :warnings {:ts-check :error}
                             :ts-check {:tsc test-tsc :tsconfig (str (io/file ts "tsconfig.json"))}}))))
-        (is (= 12 (count @warnings))))
+        (is (= 15 (count @warnings))))
       (testing "under :error, a tsc that fails without diagnostics, or with one of no file, fails the build"
         (reset! warnings [])
         (binding [esm/*generated-sources* sources

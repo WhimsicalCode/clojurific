@@ -87,17 +87,31 @@
 
 (defn- js-vars
   "Of a compiled module's lines, the JavaScript values' vars (js-var) whose
-  type holds: their local names' types, of an npm import's property or a
-  global's. relative resolves a relative :npm-interop :shadow import's
-  spec."
-  [lines relative]
-  (let [imports (into {}
-                  (keep #(if-let [[_ alias spec] (re-matches #"import ([\w$]+) from \"cljs-npm-as:([^\"]+)\";" %)]
-                           [alias (npm-type (relative spec))]
-                           ;; a package's namespace (not :npm-interop :shadow)
-                           (when-let [[_ alias spec] (re-matches #"import \* as ([\w$]+) from \"([^.\"][^\"]*)\";" %)]
-                             [alias (str "(typeof import(" (json/write-str spec :escape-slash false) "))")])))
-                  lines)
+  type holds: their local names' types, of an npm or JavaScript import's
+  property or a global's. resolve resolves an import's spec: a package's as
+  is, a relative one's to its file. compiled? tells a compiled module's file
+  (another namespace, a goog shim), whose import isn't typed by its
+  JavaScript."
+  [lines resolve compiled?]
+  (let [module  #(str "(typeof import(" (json/write-str % :escape-slash false) "))")
+        imports (reduce
+                  (fn [imports line]
+                    (or
+                      ;; :npm-interop :shadow's
+                      (when-let [[_ alias spec] (re-matches #"import ([\w$]+) from \"cljs-npm-as:([^\"]+)\";" line)]
+                        (some->> (resolve spec) npm-type (assoc imports alias)))
+                      ;; a namespace's, a default export's (as TypeScript's
+                      ;; synthetic default import types a CommonJS module's)
+                      (when-let [[_ star alias spec] (re-matches #"import (\* as )?([\w$]+) from \"(?!cljs-npm-as:)([^\"]+)\";" line)]
+                        (some->> (resolve spec) (#(when-not (compiled? %) %)) module
+                          (#(if star % (str "(" % " extends {default: infer D} ? D : " % ")")))
+                          (assoc imports alias)))
+                      ;; a sublib's (["pkg$a.b" :as x]), selected from its
+                      ;; module's namespace
+                      (when-let [[_ alias m sel] (re-matches #"const ([\w$]+) = ([\w$]+\$module)((?:\['[^']*'\])+);" line)]
+                        (some->> (imports m) (#(str "(" % sel ")")) (assoc imports alias)))
+                      imports))
+                  {} lines)
         ;; the module's other imports' names (a single-segment namespace's
         ;; js/ name compiles to its import), which aren't globals
         imported (into #{} (keep #(second (re-find #"^(?:import (?:\* as )?|const )([\w$]+)" %))) lines)]
@@ -118,13 +132,17 @@
   "The type of the namespace object of compiled module js: its keywords'
   vars' (keyword-vars) exports of their types, and when it's a source
   directory's (source?) its JavaScript values' vars' (js-vars), others any;
-  any when it has none."
-  [^File js source?]
+  any when it has none. compiled holds the compiled modules' files (the
+  build's namespaces', the goog shims'), whose imports aren't typed by their
+  JavaScript, unlike JavaScript files copied into the output directory."
+  [^File js source? compiled]
   (let [lines (when (.exists js) (string/split-lines (slurp js)))
         parent (.getParentFile js)
         types (merge (keyword-vars lines)
                      (when source?
-                       (js-vars lines #(if (string/starts-with? % ".") (canonical (io/file parent %)) %))))
+                       (js-vars lines
+                         #(if (string/starts-with? % ".") (canonical (io/file parent %)) %)
+                         compiled)))
         props (when (seq types)
                 (for [line lines
                       :when (string/starts-with? line "export {")
@@ -283,6 +301,7 @@
         ;; may name globals or packages the project doesn't declare)
         source-js (into #{} (map #(canonical (output-file (:ns %) opts))) sources)
         own    (cond->> sources only (filter (comp only :ns)))
+        compiled (into shims (map #(canonical (output-file (:ns %) opts))) inputs)
         tsc    (find-tsc opts)]
     (cond
       (empty? own) nil
@@ -300,7 +319,7 @@
                                    (spit core-dts (slurp (io/resource "cljf/esm/ts_check_core.d.ts"))))
                       consts   (doto (io/file root "cljs-constants.d.ts") (->> (constants-dts (io/file output))))
                       ;; of the modules the copies import, each read once
-                      mtype    (memoize #(module-type (io/file %) (source-js %)))
+                      mtype    (memoize #(module-type (io/file %) (source-js %) compiled))
                       checked (into {}
                                 (keep (fn [{:keys [ns source-file]}]
                                         (let [^File js (output-file ns opts)]
