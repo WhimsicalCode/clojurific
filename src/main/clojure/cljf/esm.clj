@@ -450,13 +450,14 @@
   arities of fns invoked directly under :static-fns, and their ^[...] return
   and param type tags, which :ts-check casts calls to and checks their
   arguments against, the keywords of vars defined as one, which it types
-  them and the vars defined as them by, and its cljf.x/defalias types."
+  them and the vars defined as them by, vars defined as JavaScript values,
+  called directly, and its cljf.x/defalias types."
   [ns-analysis]
   (into {:cljf.esm/ts-aliases (:cljf.esm/ts-aliases ns-analysis)}
     (map (fn [[sym v]]
            [sym (-> (select-keys v [:fn-var :variadic? :max-fixed-arity :dynamic
                                     :protocol-symbol :protocol :cljf.esm/ts-returns :cljf.esm/ts-params
-                                    :cljf.esm/ts-keyword])
+                                    :cljf.esm/ts-keyword :cljf.esm/js-value])
                     ;; arities, param names differ between compiles (gensyms)
                     (assoc :arities (map count (:method-params v))))]))
     (:defs ns-analysis)))
@@ -1580,10 +1581,9 @@
             (try
               (let [start  (System/nanoTime)
                     all    @inputs-
-                    inputs (cond->> all nses (filter (comp (set nses) :ns)))
                     {:keys [failed checked diagnostics]}
-                    ((requiring-resolve 'cljf.esm.ts-check/diagnostics) inputs dirs opts output-file goog-shims
-                     #(locking* lock %))]
+                    ((requiring-resolve 'cljf.esm.ts-check/diagnostics) all dirs opts output-file goog-shims
+                     #(locking* lock %) (some-> nses set))]
                 (cond
                   failed
                   (binding [*out* *err*] (println (str "WARNING: " failed)))

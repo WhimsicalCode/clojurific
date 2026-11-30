@@ -2167,6 +2167,13 @@ x                          (not (contains? ret :info)))
                                       :var (:cljf.esm/ts-keyword (:info init-expr))
                                       nil)]
                          (when-not (string/includes? (str k) "*/") k)))
+          ;; the value's name, of a def of a JavaScript value, an npm
+          ;; module's or a global's (not a dynamic one's, nor a ^js one's,
+          ;; which stays any): :ts-check types the var by the value, in its
+          ;; namespace and others, and checks its calls' arguments
+          ;; (cljs.compiler/emit* :invoke)
+          js-value (when (and (not dynamic) (not= 'js (:tag sym-meta)) (= :js-var (:op init-expr)))
+                     (:name init-expr))
           export-as (when-let [export-val (-> sym meta :export)]
                       (if (= true export-val) var-name export-val))
           doc (or (:doc args) (-> sym meta :doc))]
@@ -2214,6 +2221,8 @@ x                          (not (contains? ret :info)))
                :impls #{}})
             (when ts-keyword
               {:cljf.esm/ts-keyword ts-keyword})
+            (when js-value
+              {:cljf.esm/js-value js-value})
             ;; arities' ^[...] return type tags (:param-tags of their params
             ;; vector), by fixed arity or :variadic, nil for an untagged one,
             ;; when one is tagged, for :ts-check's casts of calls
@@ -2287,6 +2296,8 @@ x                          (not (contains? ret :info)))
           {:goog-define goog-type})
         (when ts-keyword
           {:cljf.esm/ts-keyword ts-keyword})
+        (when js-value
+          {:cljf.esm/js-value js-value})
         (when (true? (:def-emits-var env))
           {:var-ast (var-ast env sym)})
         (when-some [test (:test sym-meta)]
@@ -2866,13 +2877,17 @@ x                          (not (contains? ret :info)))
                     (select-keys (-> vexpr :methods first) [:tag]))))))
           (when-not texpr
             (throw (error env "set! target must be a field or a symbol naming a var")))
-          ;; a var defined as a keyword that's assigned isn't of its literal
-          ;; type: :ts-check types it and the vars defined as it any (see
-          ;; cljs.compiler/emit-esm-footer)
-          (when (and (= :var (:op texpr)) (:cljf.esm/ts-keyword (:info texpr)))
+          ;; a var defined as a keyword or a JavaScript value that's assigned
+          ;; isn't of its literal type or the value's: :ts-check types it and
+          ;; the vars defined as it any (see cljs.compiler/emit-esm-footer). Only
+          ;; in its namespace: another's set! (with-redefs) isn't seen, as it
+          ;; would be depending on which namespace compiles first
+          (when (and (= :var (:op texpr))
+                     (= (-> texpr :info :ns) (-> env :ns :name))
+                     (or (:cljf.esm/ts-keyword (:info texpr)) (:cljf.esm/js-value (:info texpr))))
             (let [n (-> texpr :info :name)]
               (swap! env/*compiler* update-in [::namespaces (symbol (namespace n)) :defs (symbol (name n))]
-                #(-> % (dissoc :cljf.esm/ts-keyword) (assoc :cljf.esm/ts-assigned true)))))
+                #(-> % (dissoc :cljf.esm/ts-keyword :cljf.esm/js-value) (assoc :cljf.esm/ts-assigned true)))))
           (cond
             (and (not (:def-emits-var env))                 ;; non-REPL context
                  (some? ('#{*unchecked-if* *unchecked-arrays* *warn-on-infer*} target)))

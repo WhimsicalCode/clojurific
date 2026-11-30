@@ -40,13 +40,20 @@
   type."
   #"^var ([\w$]+) = /\*\* @type \{(CljfKeyword<\"(?:[^\"\\]|\\.)*\">)\} \*/ ")
 
-(defn- keyword-vars
-  "Of a compiled module's lines, the keywords' vars (keyword-var) whose type
-  holds: their local names' types. Not of one declared again (a def
-  redefining it, a declare's hoisted var) or set! in the module (the
-  compiler lists them, cljs.compiler/emit-esm-footer)."
-  [lines]
-  (let [types (into {} (keep #(when-let [[_ local t] (re-find keyword-var %)] [local t])) lines)]
+(def ^:private js-var
+  "A top-level var's declaration of a JavaScript value's var (an npm
+  module's, a global's), which the compiler marks (cljs.compiler/emit*
+  :def): its local name and the value's expression."
+  #"^var ([\w$]+) = /\* cljf-ts-js \*/ ([\w$.]+);$")
+
+(defn- holding
+  "Of a compiled module's lines, the vars of declaration regex re (its
+  groups the local name and what's typed) whose type holds: their local
+  names' types. Not of one declared again (a def redefining it, a
+  declare's hoisted var) or set! in the module (the compiler lists them,
+  cljs.compiler/emit-esm-footer)."
+  [re lines]
+  (let [types (into {} (keep #(when-let [[_ local t] (re-find re %)] [local t])) lines)]
     (if (empty? types)
       {}
       (let [ident  #"[\w$]+"
@@ -64,13 +71,60 @@
                        local))]
         (into {} (remove (fn [[local]] (or (not= 1 (decls local)) (set local)))) types)))))
 
+(defn- keyword-vars
+  "Of a compiled module's lines, the keywords' vars (keyword-var) whose type
+  holds: their local names' types."
+  [lines]
+  (holding keyword-var lines))
+
+(defn- npm-type
+  "The type of :npm-interop :shadow's import of spec, as the Vite plugin
+  resolves it: an ES module's namespace, its default export if that's all
+  it exports, a CommonJS module's module.exports (export =)."
+  [spec]
+  (let [m (str "typeof import(" (json/write-str spec :escape-slash false) ")")]
+    (str "([Exclude<keyof " m ", \"default\">] extends [never] ? (" m " extends {default: infer D} ? D : " m ") : " m ")")))
+
+(defn- js-vars
+  "Of a compiled module's lines, the JavaScript values' vars (js-var) whose
+  type holds: their local names' types, of an npm import's property or a
+  global's. relative resolves a relative :npm-interop :shadow import's
+  spec."
+  [lines relative]
+  (let [imports (into {}
+                  (keep #(if-let [[_ alias spec] (re-matches #"import ([\w$]+) from \"cljs-npm-as:([^\"]+)\";" %)]
+                           [alias (npm-type (relative spec))]
+                           ;; a package's namespace (not :npm-interop :shadow)
+                           (when-let [[_ alias spec] (re-matches #"import \* as ([\w$]+) from \"([^.\"][^\"]*)\";" %)]
+                             [alias (str "(typeof import(" (json/write-str spec :escape-slash false) "))")])))
+                  lines)
+        ;; the module's other imports' names (a single-segment namespace's
+        ;; js/ name compiles to its import), which aren't globals
+        imported (into #{} (keep #(second (re-find #"^(?:import (?:\* as )?|const )([\w$]+)" %))) lines)]
+    (into {}
+      (keep (fn [[local expr]]
+              (let [[root & path] (string/split expr #"\.")
+                    props (apply str (map #(str "[" (json/write-str % :escape-slash false) "]") path))]
+                (cond
+                  (imports root) [local (str "(" (imports root) props ")")]
+                  ;; a global's (js/ names compile to themselves), not a
+                  ;; literal (a goog-define's value)
+                  (and (re-matches #"[A-Za-z_]\w*" root) (not (#{"true" "false" "null" "undefined"} root))
+                       (not (imported root)))
+                  [local (str "(typeof " expr ")")]))))
+      (holding js-var lines))))
+
 (defn- module-type
   "The type of the namespace object of compiled module js: its keywords'
-  vars' (keyword-vars) exports of their types, others any; any when it has
-  none."
-  [^File js]
+  vars' (keyword-vars) exports of their types, and when it's a source
+  directory's (source?) its JavaScript values' vars' (js-vars), others any;
+  any when it has none."
+  [^File js source?]
   (let [lines (when (.exists js) (string/split-lines (slurp js)))
-        types (keyword-vars lines)
+        parent (.getParentFile js)
+        types (merge (keyword-vars lines)
+                     (when source?
+                       (js-vars lines #(if (string/starts-with? % ".") (canonical (io/file parent %)) %))))
         props (when (seq types)
                 (for [line lines
                       :when (string/starts-with? line "export {")
@@ -96,7 +150,10 @@
         core   {(canonical (io/file output "cljs/core.js"))           [core-dts "Core"]
                 (canonical (io/file output "cljs/core/constants.js")) [constants-dts nil]}
         lines  (string/split (slurp js) #"\n" -1)
-        typed  (keyword-vars lines)]
+        typed  (keyword-vars lines)
+        ;; JavaScript values' vars, typed by their values where they're
+        ;; declared, as TypeScript infers them
+        js-typed (holding js-var lines)]
     (->> lines
          ;; :npm-interop :shadow's imports, which the Vite plugin resolves:
          ;; an ES module's namespace, its default export if that's all it
@@ -104,10 +161,8 @@
          ;; import types type them (export = for CommonJS)
          (map (fn [line]
                 (if-let [[_ alias spec] (re-matches #"import ([\w$]+) from \"cljs-npm-as:([^\"]+)\";" line)]
-                  (let [spec (if (string/starts-with? spec ".") (canonical (io/file parent spec)) spec)
-                        m    (str "typeof import(" (json/write-str spec :escape-slash false) ")")]
-                    (str "const " alias " = /** @type {[Exclude<keyof " m ", \"default\">] extends [never] ? ("
-                         m " extends {default: infer D} ? D : " m ") : " m "} */ (null);"))
+                  (let [spec (if (string/starts-with? spec ".") (canonical (io/file parent spec)) spec)]
+                    (str "const " alias " = /** @type {" (npm-type spec) "} */ (null);"))
                   line)))
          (map (fn [line]
                 (if-let [[_ star alias spec] (re-matches #"import (\* as )?([\w$]+) from \"(\.[^\"]*)\";" line)]
@@ -128,8 +183,13 @@
                       :else line))
                   (cond-> line
                     (and (string/starts-with? line "var ")
-                         (not (some-> (re-find keyword-var line) second typed)))
+                         (not (some-> (re-find keyword-var line) second typed))
+                         (not (some-> (re-find js-var line) second js-typed)))
                     (->> (str any-var))))))
+         ;; calls of JavaScript values' vars, which run with .call(null, ...),
+         ;; called directly, so their arguments are checked
+         (map #(string/replace % #"\.call\(/\* cljf-ts-call \*/ null(,|\))"
+                 (fn [[_ end]] (if (= ")" end) "()" "("))))
          ;; only the copies are checked, not the JavaScript they import:
          ;; in place of the "Compiled by" comment, keeping lines
          (#(cons "// @ts-check" (rest %)))
@@ -205,17 +265,24 @@
   (nil for the tsconfig's), :line and :column its position there (nil when
   the source map has none, :message then names the output's). hold calls
   its fn while the outputs are copied, i.e. holding a watch's lock: tsc and
-  the mapping run on the copies (and their source maps) after."
+  the mapping run on the copies (and their source maps) after. only, when
+  given, checks only those of the namespaces it holds (a watch's
+  recompiled ones)."
   ([inputs dirs opts output-file shims]
-   (diagnostics inputs dirs opts output-file shims #(%)))
-  ([inputs dirs {:keys [output-dir] :as opts} output-file shims hold]
+   (diagnostics inputs dirs opts output-file shims #(%) nil))
+  ([inputs dirs {:keys [output-dir] :as opts} output-file shims hold only]
   (let [output (canonical output-dir)
         root   (io/file output dir)
         shims  (into #{} (map #(canonical (io/file output %))) shims)
-        own    (filter (fn [{:keys [source-file]}]
-                         (and (instance? File source-file)
-                              (some #(string/starts-with? (canonical source-file) (str % File/separator)) dirs)))
-                 inputs)
+        sources (filter (fn [{:keys [source-file]}]
+                          (and (instance? File source-file)
+                               (some #(string/starts-with? (canonical source-file) (str % File/separator)) dirs)))
+                  inputs)
+        ;; the output modules of the source directories' namespaces, whose
+        ;; JavaScript values' vars are typed in other modules (a library's
+        ;; may name globals or packages the project doesn't declare)
+        source-js (into #{} (map #(canonical (output-file (:ns %) opts))) sources)
+        own    (cond->> sources only (filter (comp only :ns)))
         tsc    (find-tsc opts)]
     (cond
       (empty? own) nil
@@ -233,7 +300,7 @@
                                    (spit core-dts (slurp (io/resource "cljf/esm/ts_check_core.d.ts"))))
                       consts   (doto (io/file root "cljs-constants.d.ts") (->> (constants-dts (io/file output))))
                       ;; of the modules the copies import, each read once
-                      mtype    (memoize #(module-type (io/file %)))
+                      mtype    (memoize #(module-type (io/file %) (source-js %)))
                       checked (into {}
                                 (keep (fn [{:keys [ns source-file]}]
                                         (let [^File js (output-file ns opts)]

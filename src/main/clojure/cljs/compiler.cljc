@@ -1358,7 +1358,8 @@
              (pr-str define))))))
 
 (defmethod emit* :def
-  [{:keys [name var init env doc goog-define jsdoc export test var-ast] ts-keyword :cljf.esm/ts-keyword}]
+  [{:keys [name var init env doc goog-define jsdoc export test var-ast] ts-keyword :cljf.esm/ts-keyword
+    js-value :cljf.esm/js-value}]
   ;; Under ESM a var without init, i.e. (declare ^:dynamic *x*), still needs
   ;; a binding other namespaces can import and set! with binding
   (when (and (not *esm-repl*) (nil? init) (not (:def-emits-var env)))
@@ -1395,9 +1396,13 @@
               (second (:args init))
               ;; for :ts-check, a keyword's var is of its literal type
               ;; (cljf.esm.ts-check types other vars any)
-              (if (and ts-keyword (:ts-check (:options @env/*compiler*)))
-                (list (str "/** @type {CljfKeyword<" (pr-str (subs (str ts-keyword) 1)) ">} */ (") init ")")
-                init)))))
+              (cond
+                (not (:ts-check (:options @env/*compiler*))) init
+                ts-keyword (list (str "/** @type {CljfKeyword<" (pr-str (subs (str ts-keyword) 1)) ">} */ (") init ")")
+                ;; and a JavaScript value's of the value's type, which
+                ;; cljf.esm.ts-check doesn't type any
+                js-value (list "/* cljf-ts-js */ " init)
+                :else init)))))
       (when (:def-emits-var env)
         (emitln "; return (")
         (emits (merge
@@ -2106,6 +2111,13 @@
         ;; arguments of (not .call's)
         ts-fn? (and (= :local (:op f))
                     (ts-fn-tag? (:line env) (local-ts-tag (:form f) (-> f :info :name))))
+        ;; for :ts-check, a var defined as a JavaScript value (an npm
+        ;; module's function, a global's): called as other functions are,
+        ;; with .call(null, ...) (a member call's this would be its
+        ;; namespace, and a var set! later may hold any IFn), marked so that
+        ;; cljf.esm.ts-check calls it directly, checking its arguments
+        ts-js-value? (and (= :var (:op f)) (:cljf.esm/js-value info) (not (:dynamic info))
+                          (:ts-check (:options @env/*compiler*)))
         goog? (when ns
                 (or (= ns 'goog)
                     (when-let [ns-str (str ns)]
@@ -2252,6 +2264,9 @@
 
        (or fn? js? goog? ts-fn?)
        (emits f "(" (comma-sep targs)  ")")
+
+       ts-js-value?
+       (emits f ".call(" (comma-sep (cons "/* cljf-ts-call */ null" targs)) ")")
 
        :else
        (if (and ana/*cljs-static-fns* (#{:var :local :js-var} (:op f)))

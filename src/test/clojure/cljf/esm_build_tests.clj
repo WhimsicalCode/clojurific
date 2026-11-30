@@ -1243,7 +1243,7 @@
                                "(ns test.ts
                                   (:require [goog.Uri]
                                             [goog.string :as gstr]
-                                            [\"my-pkg\" :as my-pkg] [\"my-pkg\" :default my-default])
+                                            [\"my-pkg\" :as my-pkg] [\"my-pkg\" :default my-default] [test.ts-lib :as lib])
                                   (:import [goog.net XhrIo]))
                                 (defrecord R [a])
                                 (defn f [s]
@@ -1267,7 +1267,22 @@
                                     (set! (.-title js/document) (.toUpperCase (not-empty \"abc\")))
                                     (.then (js/Promise.resolve 1) (map inc))
                                     (js/console.log (.-state (atom 1)) (.-key (first {:a 1})))
+                                    (lib/hi2 \"x\")
+                                    (lib/hi2 1)
+                                    (lib/hi3 1)
                                     (.getDomain u)))"
+                               (- (System/currentTimeMillis) 60000))
+                             ;; a def of an npm module's function, typed by it
+                             ;; in other namespaces, and called directly
+                             (write-source! src 'test.ts-lib
+                               "(ns test.ts-lib (:require [\"my-pkg\" :as my-pkg] [test.ts-ext]))
+                                (def hi2 my-pkg/hi)
+                                (def ^js hi3 my-pkg/hi)"
+                               (- (System/currentTimeMillis) 60000))
+                             ;; a library's (not of the source directories),
+                             ;; whose globals the project may not declare
+                             (write-source! (doto (io/file dir "lib") .mkdirs) 'test.ts-ext
+                               "(ns test.ts-ext) (def p js/undeclaredGlobal)"
                                (- (System/currentTimeMillis) 60000))])
           ts       (doto (io/file dir "ts") .mkdirs)
           _        (spit (io/file ts "globals.d.ts") "declare const Analytics: { track(event: string): void };\n")
@@ -1283,10 +1298,13 @@
                     :ts-check {:tsc test-tsc :tsconfig (str (io/file ts "tsconfig.json"))}}))
       (testing "interop TypeScript types fails at its line, ClojureScript (records, core fns) and ^js
                 locals don't (a local of an npm call's result does), keywords and maps aren't strings or options
-                objects (vectors are iterables, str a string), with :tsconfig's paths and declarations; a missing default export fails at
+                objects (vectors are iterables, str a string), a def of an npm function is typed
+                by it in other namespaces (lib/hi2, not a ^js one, nor a library's), with :tsconfig's paths and declarations; a missing default export fails at
                 its import (no ClojureScript line)"
-        (is (= [[nil "TS1192"] [10 "TS2345"] [11 "TS2554"] [12 "TS2339"] [14 "TS2345"] [15 "TS2345"] [18 "TS2339"] [19 "TS2345"] [20 "TS2769"] [22 "TS2345"] [23 "TS2559"]]
-               (mapv (fn [[line message]] [line (re-find #"TS\d+" message)]) (sort @warnings)))))
+        (is (= [[nil "TS1192"] [10 "TS2345"] [11 "TS2554"] [12 "TS2339"] [14 "TS2345"] [15 "TS2345"] [18 "TS2339"] [19 "TS2345"] [20 "TS2769"] [22 "TS2345"] [23 "TS2559"] [28 "TS2345"]]
+               (mapv (fn [[line message]] [line (re-find #"TS\d+" message)]) (sort @warnings))))
+        (testing "with a null this, as other calls, which only the check's copy calls directly"
+          (is (re-find #"\.hi2\.call\(/\* cljf-ts-call \*/ null,\"x\"\)" (slurp (io/file dir "out" "test" "ts.js"))))))
       (testing ":warnings {:ts-check :error} reports every diagnostic, then fails the build"
         (reset! warnings [])
         (binding [esm/*generated-sources* sources
@@ -1294,11 +1312,11 @@
                                                 (fn [type env extra]
                                                   (when (= :ts-check type)
                                                     (swap! warnings conj [(:line env) (:message extra)]))))]
-          (is (thrown-with-msg? clojure.lang.ExceptionInfo #":ts-check: 11 TypeScript errors"
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #":ts-check: 12 TypeScript errors"
                 (esm/build {:main 'test.ts :output-dir (str (io/file dir "out")) :watch-dirs [(str src)]
                             :warnings {:ts-check :error}
                             :ts-check {:tsc test-tsc :tsconfig (str (io/file ts "tsconfig.json"))}}))))
-        (is (= 11 (count @warnings))))
+        (is (= 12 (count @warnings))))
       (testing "under :error, a tsc that fails without diagnostics, or with one of no file, fails the build"
         (reset! warnings [])
         (binding [esm/*generated-sources* sources
