@@ -1502,13 +1502,17 @@ export default function cljf(options) {
         // tsCheck's diagnostics after a compile (the compiler's watch checks
         // the namespaces it wrote): on the overlay unless a compile's problem
         // is, they don't pause hot reload. The next hot update clears it.
-        // Not the first build's (:full), nor replayed to pages connecting:
-        // Vite reloads a page whose first hot update finds the overlay open.
+        // Only the checked namespaces', i.e. those of the files just saved:
+        // not other namespaces' older ones, which the log counts. Not the
+        // first build's (:full), nor replayed to pages connecting: Vite
+        // reloads a page whose first hot update finds the overlay open.
         if (event.type === 'ts-check') {
           await compileHandled;
-          const problems = event.problems ?? [];
-          config.logger[problems.length ? 'warn' : 'info'](
-            `[cljf] TypeScript: ${problems.length} problem(s) after checking ${event.checked} namespace(s) in ${event.ms}ms`,
+          const all = event.problems?.length ?? 0;
+          const problems = event['checked-problems'] ?? event.problems ?? [];
+          config.logger[all ? 'warn' : 'info'](
+            `[cljf] TypeScript: ${problems.length} problem(s) after checking ${event.checked} namespace(s) in ${event.ms}ms` +
+              (all > problems.length ? `, ${all} in the build` : ''),
             { timestamp: true });
           if (!problems.length && tsOverlay && !problem) {
             // a check for an earlier compile can open the overlay after a

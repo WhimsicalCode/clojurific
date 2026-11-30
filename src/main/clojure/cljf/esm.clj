@@ -1563,8 +1563,9 @@
   their output (the next compile doesn't wait for tsc). Each check's
   diagnostics replace those of the namespaces it checked, those of
   namespaces no longer in the build are dropped, a ts-check event reports
-  them all as :problems (the Vite plugin shows them, they don't pause hot
-  reload; :full for the first build's), and it prints the new ones. A
+  them all as :problems and the check's as :checked-problems (the Vite
+  plugin shows those, they don't pause hot reload; :full for the first
+  build's), and it prints the new ones. A
   watch reports them and never fails on them, whatever :warnings."
   [opts lock inputs-]
   (let [exec      (Executors/newSingleThreadExecutor
@@ -1600,6 +1601,9 @@
                     (event! "ts-check"
                       (cond-> {:checked  (count checked)
                                :problems (vec (mapcat val (sort-by (comp str key) @problems-)))
+                               ;; of the namespaces this check checked, which
+                               ;; the overlay shows
+                               :checked-problems (vec diagnostics)
                                :ms       (long (/ (- (System/nanoTime) start) 1e6))}
                         (nil? nses) (assoc :full true))))))
               (catch Throwable e

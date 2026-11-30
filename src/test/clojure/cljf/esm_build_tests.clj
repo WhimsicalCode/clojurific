@@ -1755,7 +1755,8 @@
                         (esm/watch {:main 'w.b :output-dir (str (io/file dir "out"))
                                     :watch-dirs [(str (io/file dir "src"))] :esm-repl false
                                     :ts-check {:tsc test-tsc}})))
-              lines #(sort (map (juxt :line (comp (partial re-find #"TS\d+") :message)) (:problems %)))]
+              lines #(sort (map (juxt :line (comp (partial re-find #"TS\d+") :message)) (:problems %)))
+              checked-lines #(sort (map (juxt :line (comp (partial re-find #"TS\d+") :message)) (:checked-problems %)))]
           (try
             (testing "the first build checks every namespace, after its compiled event, which has no TypeScript
                       warnings to hold back hot reload"
@@ -1765,7 +1766,7 @@
                 (is (= [[2 "TS2345"] [2 "TS2551"]] (lines checked)))
                 (is (= ["compiled" "ts-check"] (filterv #{"compiled" "ts-check"} (map :type @events))))
                 (is (empty? (:outstanding (wait #(= "compiled" (:type %))))))))
-            (testing "a recompile checks the namespaces it wrote, the others' problems stay"
+            (testing "a recompile checks the namespaces it wrote, the others' problems stay, apart from its own"
               (reset! events [])
               (spit a (str "(ns w.a (:require [cljf.x :refer [defalias]]))\n(defn f [] (.querySelector js/document \"a\"))\n" alias))
               (.setLastModified a now)
@@ -1773,6 +1774,7 @@
                 (is (= 1 (:checked checked)))
                 (is (not (:full checked)))
                 (is (= [[2 "TS2345"]] (lines checked)))
+                (is (= [] (checked-lines checked)))
                 (is (empty? (:outstanding (wait #(= "compiled" (:type %))))))))
             (testing "the problems of a namespace that left the build go"
               (reset! events [])
@@ -1786,7 +1788,8 @@
                   (.setLastModified b (+ now 3000)))
                 (let [checked (wait #(= "ts-check" (:type %)))]
                   (is (= 1 (:checked checked)))
-                  (is (= [[2 "TS2345"] [2 "TS2551"]] (lines checked)))))
+                  (is (= [[2 "TS2345"] [2 "TS2551"]] (lines checked)))
+                  (is (= [[2 "TS2345"]] (checked-lines checked)))))
               (reset! events [])
               (let [b (io/file src "b.cljs")]
                 (spit b "(ns w.b)\n(defn g [] (.setAttribute (.createElement js/document \"a\") \"role\" \"b\"))\n")
