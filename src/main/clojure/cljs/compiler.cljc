@@ -800,7 +800,7 @@
      function, a map a ClojureScript map's type of its keywords' values
      ({:mode string :size [? number]}, ? making a key optional, & any
      allowing others), [js {:x number}] a JavaScript object's, [ts \"...\"]
-     TypeScript as is. keyword is any keyword. nil is null,
+     TypeScript as is. keyword is any keyword, uuid a UUID. nil is null,
      strings, numbers, booleans and keywords (cljs.core.Keyword of the
      keyword) are literal types."
      [env tag]
@@ -855,6 +855,7 @@
                      (or (string? x) (boolean? x) (number? x)) (pr-str x)
                      (keyword? x) (str "CljfKeyword<" (pr-str (subs (str x) 1)) ">")
                      (= 'keyword x) "CljfKeyword<string>"
+                     (= 'uuid x) "CljfUUID"
                      (symbol? x) (if ('#{or fn ts ? js} x) (bad x) (tname x))
                      ;; a ClojureScript map's, open (& any: other keys may be
                      ;; looked up) or not
@@ -880,7 +881,7 @@
                                (bad x))
                          ;; only a map type's values are optional
                          ? (bad x)
-                         keyword (if args (bad x) (ty h))
+                         (keyword uuid) (if args (bad x) (ty h))
                          (cond
                            (nil? args) (ty h)
                            (symbol? h) (str (tname h) "<" (string/join ", " (map ty args)) ">")

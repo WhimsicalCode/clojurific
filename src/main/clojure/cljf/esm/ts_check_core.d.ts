@@ -60,6 +60,7 @@ export declare class Keyword<F extends string = string> extends CljsValue {
 }
 declare global {
   type CljfKeyword<F extends string> = Keyword<F>;
+  type CljfUUID = UUID;
   // a tag's, whose keys are all of the map's: looking up another fails
   type CljfMap<T> = CljsMap<T> & { __cljsClosed?: true };
   // an open one's (& any), whose other keys may be looked up, typed any

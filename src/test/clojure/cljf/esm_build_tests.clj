@@ -1569,7 +1569,8 @@
                          (lib/theme {:mode :dark :size 2}))
                        (defn h [^[lib/Handler] f ^[lib/Off] o ^[lib/Nil] n] [(f 1) (.-x o) (.-x n)])
                        (defn h2 [^[l/Handler] f] (f 2))
-                       (defn kw [^[keyword] k] k) (kw :any) (kw \"no\")"
+                       (defn kw [^[keyword] k] k) (kw :any) (kw \"no\")
+                       (defn id [^[uuid] u] u) (id (random-uuid)) (id \"no\")"
               build   (fn [al al-lib ms]
                         (reset! warnings [])
                         (binding [esm/*generated-sources* (into {} [(write-source! src 'test.al al ms)
@@ -1589,7 +1590,8 @@
           ;; not above it (k), in every compile
           (is (= [["test_al-lib.cljs" 5 "TS2678"] ["test_al-lib.cljs" 12 "TS2345"] ["test_al.cljs" 3 "TS2339"]
                   ["test_al.cljs" 4 "TS1360"] ["test_al.cljs" 6 "TS2345"] ["test_al.cljs" 6 "TS2339"]
-                  ["test_al.cljs" 6 "TS2531"] ["test_al.cljs" 7 "TS2345"] ["test_al.cljs" 8 "TS1360"]]
+                  ["test_al.cljs" 6 "TS2531"] ["test_al.cljs" 7 "TS2345"] ["test_al.cljs" 8 "TS1360"]
+                  ["test_al.cljs" 9 "TS1360"]]
                  (build uses (lib "[or :light :dark]") ms)))
           (testing "the .d.ts exports the aliases, as any"
             (is (string/includes? (slurp (io/file dir "out-al" "test" "al_lib.d.ts"))
@@ -1598,7 +1600,7 @@
             (is (= [["test_al-lib.cljs" 5 "TS2678"] ["test_al-lib.cljs" 6 "TS2322"] ["test_al-lib.cljs" 12 "TS2345"]
                     ["test_al.cljs" 3 "TS2339"] ["test_al.cljs" 5 "TS1360"] ["test_al.cljs" 6 "TS2345"]
                     ["test_al.cljs" 6 "TS2339"] ["test_al.cljs" 6 "TS2531"] ["test_al.cljs" 7 "TS2345"]
-                    ["test_al.cljs" 8 "TS1360"]]
+                    ["test_al.cljs" 8 "TS1360"] ["test_al.cljs" 9 "TS1360"]]
                    (build uses (lib "[or :light :dim]") (System/currentTimeMillis)))))
           (is (= "Invalid TypeScript type tag ^[lib/Nope]"
                  (cause #(build "(ns test.al (:require [test.al-lib :as lib]))\n(defn f [^[lib/Nope] x] x)"
@@ -1614,9 +1616,12 @@
                                 (+ (System/currentTimeMillis) 4000)))))
           (is (= "defalias: a name is a symbol of a TypeScript identifier"
                  (cause #(build uses "(ns test.al-lib (:require [cljf.x :refer [defalias]]))\n(defalias keyword number)"
-                                (+ (System/currentTimeMillis) 5000)))))))
+                                (+ (System/currentTimeMillis) 5000)))))
+          (is (= "defalias: a name is a symbol of a TypeScript identifier"
+                 (cause #(build uses "(ns test.al-lib (:require [cljf.x :refer [defalias]]))\n(defalias uuid number)"
+                                (+ (System/currentTimeMillis) 6000)))))))
       (testing "an invalid type tag fails the compile, naming it"
-        (doseq [tag ["[fn string]" "[:nope string]" "[{:x [? string number]}]" "[nope/T]" "[ts \"*/\"]" "[or]" "[?]" "[? string]" "[js string]" "[{\"a\" number}]" "[{& string}]" "[js {& any}]" "[keyword string]"]]
+        (doseq [tag ["[fn string]" "[:nope string]" "[{:x [? string number]}]" "[nope/T]" "[ts \"*/\"]" "[or]" "[?]" "[? string]" "[js string]" "[{\"a\" number}]" "[{& string}]" "[js {& any}]" "[keyword string]" "[uuid string]"]]
           (is (thrown-with-msg? clojure.lang.ExceptionInfo
                 (re-pattern (str "Invalid TypeScript type tag \\^" (java.util.regex.Pattern/quote tag)))
                 (try (build (str "(defn f [^" tag " x] (.-y x))"))

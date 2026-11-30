@@ -489,6 +489,7 @@ A type tag, `^[...]` (Clojure 1.12's syntax for `:param-tags`), gives a local a 
 | `^[or string number nil]` | `string \| number \| null` |
 | `^[or :light :dark]` | the keyword `:light` or `:dark` |
 | `^[keyword]` | any keyword |
+| `^[uuid]` | a UUID (`#uuid`, `random-uuid`) |
 | `^[{:mode [or :light :dark] :size [? number]}]` | a ClojureScript map of those keywords' values |
 | `^[{:mode [or :light :dark] & any}]` | the same, and any other keys |
 | `^[fn [MouseEvent] void]` | `(p0: MouseEvent) => void` |
