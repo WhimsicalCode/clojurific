@@ -358,7 +358,7 @@ A build that requires `cljf.selfhost` evaluates without the REPL: `(cljf.selfhos
 - `ns`, `require` and `in-ns` work for namespaces of the build.
 - npm modules can't be loaded in the page. A form requires those the page provides with `(cljf.selfhost/provide-module! "react" react)`, i.e. `(ns app (:require ["react" :as react]))`. It reaches the modules a namespace of the build requires through that namespace.
 - `#x` literals work: a namespace without `cljf.jsx` requires it for them, as the JVM REPL does.
-- Only the macros of `cljs.core` and `cljf.jsx` are available. Other macro namespaces are Clojure, which a page can't run, so their macros don't expand.
+- Only the macros of `cljs.core` and `cljf.jsx` are available. Other macro namespaces are Clojure, which a page can't run, so their macros don't expand: `cljf.ext`'s (`!`, `defclass`, `defalias`) neither, required or not.
 - A form with warnings isn't evaluated.
 - A namespace's analysis is read once: vars a hot reload adds to the build's namespaces are undeclared to the self-hosted compiler until the page reloads.
 
@@ -567,7 +567,7 @@ Other objects (class instances) aren't read, nor inherited properties (`(:toStri
 
 `this` is bound once `(super ...)` has called the base class' constructor, which a constructor without a `(super ...)` call does first with its params. The methods and protocol implementations are `extend-type`'s.
 
-`cljf.ext`'s macros (`defclass`, `defalias`, `!`) need no require, as `cljs.core`'s don't: a namespace that refers, renames or defines a var of the name uses that instead. A `.cljc` file still requires `cljf.ext` (`[cljf.ext :refer [defalias]]`) for Clojure, which has no implicit macros. clj-kondo doesn't know them either: `!` needs `{:linters {:unresolved-symbol {:exclude [!]}}}`, while `defclass` and `defalias` define names, which only a require lets `:lint-as` (`{cljf.ext/defalias clj-kondo.lint-as/def-catch-all}`) handle.
+`cljf.ext`'s macros (`defclass`, `defalias`, `!`) need no require, as `cljs.core`'s don't (except in the [self-hosted compiler](#self-hosted-repl), which doesn't have them): a namespace that refers, renames or defines a var of the name uses that instead. A `.cljc` file still requires `cljf.ext` (`[cljf.ext :refer [defalias]]`) for Clojure, which has no implicit macros. clj-kondo doesn't know them either: `!` needs `{:linters {:unresolved-symbol {:exclude [!]}}}`, while `defclass` and `defalias` define names, which only a require lets `:lint-as` (`{cljf.ext/defalias clj-kondo.lint-as/def-catch-all}`) handle.
 
 ### JSX literals
 
