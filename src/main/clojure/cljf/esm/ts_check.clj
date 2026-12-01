@@ -16,8 +16,9 @@
   copies.
 
   :ts-check {:strict-null true} checks them with strictNullChecks, or only
-  the namespaces of a set (#{app.core}): its namespaces are checked by a
-  second tsc program, run alongside.
+  the namespaces of a set (#{app.core app.*.views}, whose * matches any
+  characters): its namespaces are checked by a second tsc program, run
+  alongside.
 
   :warnings {:ts-check :error} (or :warnings-as-errors) reports every
   diagnostic, then fails the build with their count, and fails a check that
@@ -287,6 +288,17 @@
       (let [{:keys [line col]} (peek ms)]
         [(inc line) (inc col)]))))
 
+(defn- strict-null-ns
+  "A predicate of the namespaces of a :strict-null set: those it names, and
+  those matching its symbols with a *, which matches any characters, dots
+  too (board.*.gfx is board.text.gfx and board.text.object.gfx)."
+  [strict]
+  (let [patterns (for [s strict :let [s (str s)] :when (string/includes? s "*")]
+                   (re-pattern (string/join ".*" (map #(java.util.regex.Pattern/quote %) (string/split s #"\*" -1)))))]
+    (fn [ns]
+      (or (contains? strict ns)
+          (boolean (some #(re-matches % (str ns)) patterns))))))
+
 (defn diagnostics
   "Runs tsc over the build's inputs ({:ns :source-file}) whose sources are
   in source directories dirs: nil when none are, {:failed message} when the
@@ -364,7 +376,8 @@
                       ;; :strict-null's namespaces, checked by a program of their own
                       strict  (let [ts (:ts-check opts)] (when (map? ts) (:strict-null ts)))
                       groups  (if (set? strict)
-                                (let [{s true l false} (group-by #(contains? strict (:ns (checked %))) (keys checked))]
+                                (let [strict? (strict-null-ns strict)
+                                      {s true l false} (group-by #(strict? (:ns (checked %))) (keys checked))]
                                   (cond-> [] (seq l) (conj [false l]) (seq s) (conj [true s])))
                                 [[(boolean strict) (keys checked)]])]
                   [checked

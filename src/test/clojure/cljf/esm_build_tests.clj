@@ -1463,7 +1463,16 @@
                                                      (swap! warnings conj [(.getName (io/file (str ana/*cljs-file*))) (:line env)])))]]
             (esm/build {:main 'test.sn :output-dir (str (io/file dir "out-sn")) :watch-dirs [(str src)]
                         :ts-check {:tsc test-tsc :strict-null '#{test.sn}}}))
-          (is (= [["test_sn.cljs" 2]] @warnings))))
+          (is (= [["test_sn.cljs" 2]] @warnings))
+          (testing "or those matching its symbols with a *, which matches the whole name"
+            (reset! warnings [])
+            (binding [esm/*generated-sources* sources
+                      ana/*cljs-warning-handlers* [(fn [type env extra]
+                                                     (when (= :ts-check type)
+                                                       (swap! warnings conj [(.getName (io/file (str ana/*cljs-file*))) (:line env)])))]]
+              (esm/build {:main 'test.sn :output-dir (str (io/file dir "out-sn-glob")) :watch-dirs [(str src)]
+                          :ts-check {:tsc test-tsc :strict-null '#{test.s*n}}}))
+            (is (= [["test_sn.cljs" 2]] @warnings)))))
       (testing "cljf.ext/! is its value without null's type, throws on nil with asserts, not without them, and its let
                 isn't wrapped in a function in expression position; cljf.ext's macros need no require, but in a
                 namespace defining a var of the name"
