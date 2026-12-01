@@ -1825,8 +1825,11 @@
   #{:var :js-var :local :the-var :with-meta :map :vector :set :js-object
     :js-array :const :invoke :new :set! :host-field :host-call})
 
-(defn- js-code [{:keys [code segs]}]
-  (or code (apply str segs)))
+(defn- js-code
+  "A js* form's code, without a leading JSDoc type cast (cljf.x/!'s), an
+  expression's comment."
+  [{:keys [code segs]}]
+  (string/replace (or code (apply str segs)) #"^\s*/\*\* @type \{[^*]*\} \*/ " ""))
 
 (defn- js-expression?
   "Whether the code of a js* form is an expression in a statement position too,

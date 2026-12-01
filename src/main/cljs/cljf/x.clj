@@ -65,6 +65,36 @@
            ~@(when (seq forms)
                [`(cljs.core/extend-type ~name ~@forms)]))))))
 
+(defmacro !
+  "(! expr)
+
+  expr's value, asserted not to be nil, as TypeScript's non-null assertion
+  (expr!): with asserts (*assert*), a nil value throws, without them it's
+  expr's value. With :ts-check, its type is expr's without null and
+  undefined, so that what may be nil is used where nil isn't taken:
+
+    ($geom/pad (! (b.o.m/rect object)) padding)
+
+  Clojure loading a .cljc file asserts too."
+  [expr]
+  (let [v   (gensym "v")
+        msg (str "Assert failed: Expected a value: " (pr-str expr))]
+    (if-not (:ns &env)
+      `(let [~v ~expr]
+         ~(when *assert* `(when (nil? ~v) (throw (AssertionError. ~msg))))
+         ~v)
+      ;; NonNullable of the local's own type, as TypeScript infers it, for
+      ;; when asserts are elided
+      (let [value (if (:ts-check (:options @@(requiring-resolve 'cljs.env/*compiler*)))
+                    (list 'js* "/** @type {NonNullable<typeof ~{}>} */ (~{})" v v)
+                    v)]
+        `(let [~v ~expr]
+           ~(if *assert*
+              ;; an expression, not assert's statement, which the let would
+              ;; wrap in a function
+              `(if (nil? ~v) (throw (js/Error. ~msg)) ~value)
+              value))))))
+
 (defmacro defalias
   "(defalias Name tag)
 

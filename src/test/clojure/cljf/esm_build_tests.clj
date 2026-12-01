@@ -1442,6 +1442,28 @@
             (esm/build {:main 'test.sn :output-dir (str (io/file dir "out-sn")) :watch-dirs [(str src)]
                         :ts-check {:tsc test-tsc :strict-null '#{test.sn}}}))
           (is (= [["test_sn.cljs" 2]] @warnings))))
+      (testing "cljf.x/! is its value without null's type, throws on nil with asserts, not without them, and its let
+                isn't wrapped in a function in expression position"
+        (let [sources (into {} [(write-source! src 'test.bang
+                                  "(ns test.bang (:require [cljf.x :as x]))
+                                   (defn f [s] (.-id (x/! (.querySelector js/document s))))
+                                   (defn g [^[or string nil] s] (.toFixed (x/! s) 1))
+                                   (defn h [^[or string nil] s] (.toUpperCase (x/! s)))
+                                   (js/console.log (h \"a\") (try (h nil) (catch :default e (.-name e))))"
+                                  (- (System/currentTimeMillis) 60000))])
+              build   (fn [out opts]
+                        (reset! warnings [])
+                        (binding [esm/*generated-sources* sources
+                                  ana/*cljs-warning-handlers* [(fn [type env extra]
+                                                                 (when (= :ts-check type)
+                                                                   (swap! warnings conj [(:line env) (re-find #"TS\d+" (:message extra))])))]]
+                          (esm/build (merge {:main 'test.bang :output-dir (str (io/file dir out)) :watch-dirs [(str src)]
+                                             :ts-check {:tsc test-tsc :strict-null true}}
+                                            opts)))
+                        (let [js (io/file dir out "test" "bang.js")]
+                          [@warnings (boolean (re-find #"\(v\d+_\d+ = document\.querySelector\(s\)" (slurp js))) (string/trim (run-node js))]))]
+          (is (= [[[3 "TS2551"]] true "A Error"] (build "out-bang" {})))
+          (is (= [[[3 "TS2551"]] true "A TypeError"] (build "out-bang-elided" {:elide-asserts true})))))
       (testing "^[...] locals are cast to their TypeScript types: names, globals, npm and relative requires'
                 types, generics, unions, functions, object types with optional properties and TypeScript as is"
         (is (= [[7 "TS2339"] [8 "TS2345"] [9 "TS2339"] [10 "TS2339"] [11 "TS2769"] [12 "TS2339"] [13 "TS2339"]
