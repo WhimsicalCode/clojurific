@@ -1273,6 +1273,8 @@
                                     (lib/dflt2 \"x\")
                                     (lib/sub-f \"x\")
                                     (lib/rel-f \"x\")
+                                    (.toFixed (lib/label 1) 2)
+                                    (.toUpperCase (lib/size \"x\"))
                                     (.getDomain u)))"
                                (- (System/currentTimeMillis) 60000))
                              ;; a def of an npm module's function, typed by it
@@ -1283,6 +1285,8 @@
                                 (def hi2 my-pkg/hi)
                                 (def ^js hi3 my-pkg/hi)
                                 (def dflt2 dflt)
+                                (defn label [x] (str x))
+                                (defn size [x] (count x))
                                 (def sub-f sub/f)
                                 (def rel-f rel/f)"
                                (- (System/currentTimeMillis) 60000))
@@ -1311,9 +1315,10 @@
                 locals don't (a local of an npm call's result does), keywords and maps aren't strings or options
                 objects (vectors are iterables, str a string), a def of an npm function is typed
                 by it in other namespaces (lib/hi2, of a default export, a sublib or a relative JavaScript
-                file too, not a ^js one, nor a library's), with :tsconfig's paths and declarations; a missing default export fails at
+                file too, not a ^js one, nor a library's), a project function's call is of its
+                inferred string or number result (lib/label, lib/size), with :tsconfig's paths and declarations; a missing default export fails at
                 its import (no ClojureScript line)"
-        (is (= [[nil "TS1192"] [10 "TS2345"] [11 "TS2554"] [12 "TS2339"] [14 "TS2345"] [15 "TS2345"] [18 "TS2339"] [19 "TS2345"] [20 "TS2769"] [22 "TS2345"] [23 "TS2559"] [28 "TS2345"] [31 "TS2345"] [32 "TS2345"] [33 "TS2345"]]
+        (is (= [[nil "TS1192"] [10 "TS2345"] [11 "TS2554"] [12 "TS2339"] [14 "TS2345"] [15 "TS2345"] [18 "TS2339"] [19 "TS2345"] [20 "TS2769"] [22 "TS2345"] [23 "TS2559"] [28 "TS2345"] [31 "TS2345"] [32 "TS2345"] [33 "TS2345"] [34 "TS2551"] [35 "TS2339"]]
                (mapv (fn [[line message]] [line (re-find #"TS\d+" message)]) (sort @warnings))))
         (testing "with a null this, as other calls, which only the check's copy calls directly"
           (is (re-find #"\.hi2\.call\(/\* cljf-ts-call \*/ null,\"x\"\)" (slurp (io/file dir "out" "test" "ts.js"))))))
@@ -1324,11 +1329,11 @@
                                                 (fn [type env extra]
                                                   (when (= :ts-check type)
                                                     (swap! warnings conj [(:line env) (:message extra)]))))]
-          (is (thrown-with-msg? clojure.lang.ExceptionInfo #":ts-check: 15 TypeScript errors"
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #":ts-check: 17 TypeScript errors"
                 (esm/build {:main 'test.ts :output-dir (str (io/file dir "out")) :watch-dirs [(str src)]
                             :warnings {:ts-check :error}
                             :ts-check {:tsc test-tsc :tsconfig (str (io/file ts "tsconfig.json"))}}))))
-        (is (= 15 (count @warnings))))
+        (is (= 17 (count @warnings))))
       (testing "under :error, a tsc that fails without diagnostics, or with one of no file, fails the build"
         (reset! warnings [])
         (binding [esm/*generated-sources* sources

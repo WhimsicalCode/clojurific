@@ -2069,6 +2069,18 @@ x                          (not (contains? ret :info)))
             (when (some some? tags)
               {:cljf.esm/ts-params {(count params) tags}})))))))
 
+(defn- ts-inferred-return
+  "For :ts-check, the ^[...] type tag of an inferred tag (infer-tag's) when
+  it's of primitives TypeScript knows: string, number and boolean, or a
+  union of them with nil. nil for any other, which leaves a call any."
+  [tag]
+  (let [ts   {'string 'string 'number 'number 'boolean 'boolean 'clj-nil nil}
+        tags (if (set? tag) tag #{tag})]
+    (when (and (seq tags) (every? #(contains? ts %) tags) (some #(not= 'clj-nil %) tags))
+      (if (= 1 (count tags))
+        [(ts (first tags))]
+        (into '[or] (map ts) (sort-by str tags))))))
+
 (defmethod parse 'def
   [op env form _ _]
   (when (> (count form) 4)
@@ -2228,11 +2240,16 @@ x                          (not (contains? ret :info)))
             ;; when one is tagged, for :ts-check's casts of calls
             ;; (cljs.compiler/emit* :invoke); a multi-arity or variadic defn's
             ;; from its :top-fn, see cljs.core/ts-returns
+            ;; Under :ts-check, an untagged arity's is its body's inferred
+            ;; tag's, when it's of primitives (ts-inferred-return)
             (when-let [returns (when fn-var?
-                                 (or (let [returns (into {}
+                                 (or (let [infer?  (:ts-check (:options @env/*compiler*))
+                                           returns (into {}
                                                      (map (fn [m]
                                                             [(if (:variadic? m) :variadic (:fixed-arity m))
-                                                             (-> m :form first meta :param-tags)]))
+                                                             (or (-> m :form first meta :param-tags)
+                                                                 (when infer?
+                                                                   (ts-inferred-return (infer-tag env (:body m)))))]))
                                                      (:methods init-expr))]
                                        (when (some some? (vals returns)) returns))
                                      (:cljf.esm/ts-returns (:top-fn sym-meta))))]
