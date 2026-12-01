@@ -1384,6 +1384,20 @@
                                          :ts-check {:tsc test-tsc :tsconfig (str (io/file ts "tsconfig.json"))}}
                                         opts))
                       (mapv (fn [[line message]] [line (re-find #"TS\d+" message)]) (sort @warnings))))]
+      (testing "[vector T], [seq T] and [set T] are collections of T: their elements are typed through first,
+                nth, get, destructuring and the functions keeping them or mapping them with a typed function, a
+                vector literal by its elements; other collections' elements are any"
+        (is (= [[3 "TS2551"] [4 "TS2339"] [5 "TS2551"] [6 "TS2551"] [7 "TS2551"] [8 "TS1360"] [9 "TS2551"]]
+               (build "(defn f [^[vector string] v ^[seq number] s ^[set string] st]
+                         (.toFixed (first v) 2)
+                         (.toUpperCase (nth s 0))
+                         (let [[a] v] (.toFixed a))
+                         (.toFixed (first (filter some? v)))
+                         (.toFixed (get v 0))
+                         (f [1 2] s st)
+                         (.toFixed (first (map str s)))
+                         (f [\"a\"] (rest s) st)
+                         [(.nope (first [])) (.nope (first (conj v 1))) (.toUpperCase (first st))])"))))
       (testing "^[...] locals are cast to their TypeScript types: names, globals, npm and relative requires'
                 types, generics, unions, functions, object types with optional properties and TypeScript as is"
         (is (= [[7 "TS2339"] [8 "TS2345"] [9 "TS2339"] [10 "TS2339"] [11 "TS2769"] [12 "TS2339"] [13 "TS2339"]
@@ -1656,7 +1670,7 @@
                  (cause #(build uses "(ns test.al-lib (:require [cljf.x :refer [defalias]]))\n(defalias uuid number)"
                                 (+ (System/currentTimeMillis) 6000)))))))
       (testing "an invalid type tag fails the compile, naming it"
-        (doseq [tag ["[fn string]" "[:nope string]" "[{:x [? string number]}]" "[nope/T]" "[ts \"*/\"]" "[or]" "[?]" "[? string]" "[js string]" "[{\"a\" number}]" "[{& string}]" "[js {& any}]" "[keyword string]" "[uuid string]"]]
+        (doseq [tag ["[fn string]" "[:nope string]" "[{:x [? string number]}]" "[nope/T]" "[ts \"*/\"]" "[or]" "[?]" "[? string]" "[js string]" "[{\"a\" number}]" "[{& string}]" "[js {& any}]" "[keyword string]" "[uuid string]" "[vector]" "[seq string number]"]]
           (is (thrown-with-msg? clojure.lang.ExceptionInfo
                 (re-pattern (str "Invalid TypeScript type tag \\^" (java.util.regex.Pattern/quote tag)))
                 (try (build (str "(defn f [^" tag " x] (.-y x))"))

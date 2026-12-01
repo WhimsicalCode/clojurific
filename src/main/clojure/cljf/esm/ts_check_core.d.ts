@@ -65,7 +65,28 @@ declare global {
   type CljfMap<T> = CljsMap<T> & { __cljsClosed?: true };
   // an open one's (& any), whose other keys may be looked up, typed any
   type CljfOpenMap<T> = CljsMap<T>;
+  // a [vector T], [seq T] or [set T] tag's: a collection of T. Any untyped
+  // collection is one (its elements are any), a typed one of other
+  // elements isn't
+  type CljfColl<T> = CljsColl & Elems<T>;
 }
+// a typed collection's elements, and the protocol methods returning one,
+// which the compiler calls before cljs.core's function (first, nth, get)
+interface Elems<T> {
+  __cljsElems?: T;
+  cljs$core$ISeq$_first$arity$1?(_: any): T;
+  cljs$core$IIndexed$_nth$arity$2?(_: any, i: any): T;
+  // a nil default (destructuring's) is null, which inference would widen to any
+  cljs$core$IIndexed$_nth$arity$3?: { (_: any, i: any, nf: null): T; <D>(_: any, i: any, nf: D): T | D };
+  cljs$core$ILookup$_lookup$arity$2?(_: any, k: any): T;
+  cljs$core$ILookup$_lookup$arity$3?: { (_: any, k: any, nf: null): T; <D>(_: any, k: any, nf: D): T | D };
+  cljs$core$IStack$_peek$arity$1?(_: any): T;
+}
+// the type of collection C's elements: a typed one's (a tag's, a vector
+// literal's, a function's keeping them), any for others (the index signature)
+type Elem<C> = C extends { __cljsElems?: infer T } ? T : any;
+// the result of function F, any for a non-function (a keyword, a map)
+type Ret<F> = F extends (...args: any[]) => infer R ? R : any;
 
 // a ClojureScript map's type of its keywords' values, by their fqn: a map
 // literal's, of its keyword keys ({:mode :dark} is CljsMap<{mode:
@@ -85,8 +106,9 @@ export declare class CljsMap<T = any> extends CljsColl {
 }
 // the type of key F's value in M, any but in a typed map
 type Lookup<M, F extends string> = M extends CljsMap<infer T> ? (F extends keyof T ? T[F] : any) : any;
-// of key K, any but a keyword's
-type LookupK<M, K> = K extends Keyword<infer F> ? Lookup<M, F> : any;
+// of key K: a keyword's value in a typed map, else an element of a typed
+// collection (a vector's index), else any
+type LookupK<M, K> = K extends Keyword<infer F> ? Lookup<M, F> : Elem<M>;
 // the keys a lookup in M may name: any but a tag's, those of its values' type
 // (a type with __cljsClosed, which other values' index signatures make any)
 type MapKeys<M> = M extends { __cljsClosed?: infer C; __cljsMap?: infer T }
@@ -143,9 +165,12 @@ export declare class PersistentTreeMap extends CljsColl {
   static EMPTY: PersistentTreeMap;
   static [k: string]: any;
 }
-export declare class PersistentVector extends CljsNotMap {
+export interface PersistentVector<T = any> extends Elems<T> {}
+export declare class PersistentVector<T = any> extends CljsNotMap {
   constructor(...args: any[]);
   static EMPTY: PersistentVector;
+  // a literal of more than 32 elements
+  static fromArray<T>(a: T[], ...args: any[]): PersistentVector<T>;
   static [k: string]: any;
 }
 export declare class PersistentHashSet extends CljsNotMap {
@@ -230,6 +255,8 @@ export declare class MultiFn extends CljsValue {
 // check here) and what collection functions return given a collection
 type Seq = CljsColl;
 type Coll = CljsColl;
+// a seq function whose 2-arity keeps its collection's elements (filter, take)
+type KeepingFn = SeqFn & { cljs$core$IFn$_invoke$arity$2<X, C>(x: X, c: C): CljfColl<Elem<C>> };
 
 export type Core = {
   Keyword: typeof Keyword;
@@ -240,7 +267,9 @@ export type Core = {
     typeof PersistentArrayMap;
   PersistentHashMap: typeof PersistentHashMap;
   PersistentTreeMap: typeof PersistentTreeMap;
-  PersistentVector: typeof PersistentVector;
+  // a literal: new PersistentVector(null, n, 5, EMPTY_NODE, [x1, ...], null)
+  PersistentVector: { new <T>(meta: any, cnt: number, shift: number, root: any, tail: T[], hash: any): PersistentVector<T> } &
+    typeof PersistentVector;
   PersistentHashSet: typeof PersistentHashSet;
   PersistentTreeSet: typeof PersistentTreeSet;
   PersistentQueue: typeof PersistentQueue;
@@ -295,6 +324,16 @@ export type Core = {
     cljs$core$IFn$_invoke$arity$2<M, K>(m: M, k: K): LookupK<M, K>;
     cljs$core$IFn$_invoke$arity$3<M, K, D>(m: M, k: K, nf: D): LookupK<M, K> | D;
   } & CljsFn<any>;
+  // an element of a typed collection (a vector destructured calls nth)
+  first: (<C>(c: C) => Elem<C>) & CljsFn<any>;
+  second: (<C>(c: C) => Elem<C>) & CljsFn<any>;
+  last: (<C>(c: C) => Elem<C>) & CljsFn<any>;
+  peek: (<C>(c: C) => Elem<C>) & CljsFn<any>;
+  nth: {
+    cljs$core$IFn$_invoke$arity$2<C>(c: C, i: any): Elem<C>;
+    cljs$core$IFn$_invoke$arity$3<C>(c: C, i: any, nf: null): Elem<C>;
+    cljs$core$IFn$_invoke$arity$3<C, D>(c: C, i: any, nf: D): Elem<C> | D;
+  } & CljsFn<any>;
   // a map destructured, which a seq of keys and values (& {:keys [...]}) becomes
   __destructure_map<M>(m: M): M;
   empty_QMARK_: CljsFn<boolean>;
@@ -333,9 +372,9 @@ export type Core = {
   uuid: CljsFn<UUID>;
   random_uuid: CljsFn<UUID>;
   vector: CljsFn<PersistentVector>;
-  vec: CljsFn<PersistentVector>;
-  mapv: CljsFn<PersistentVector>;
-  filterv: CljsFn<PersistentVector>;
+  vec: (<C>(c: C) => PersistentVector<Elem<C>>) & CljsFn<PersistentVector>;
+  mapv: { cljs$core$IFn$_invoke$arity$2<F, C>(f: F, c: C): PersistentVector<Ret<F>> } & CljsFn<PersistentVector>;
+  filterv: { cljs$core$IFn$_invoke$arity$2<F, C>(f: F, c: C): PersistentVector<Elem<C>> } & CljsFn<PersistentVector>;
   subvec: CljsFn<PersistentVector>;
   hash_map: CljsFn<PersistentHashMap>;
   array_map: CljsFn<PersistentArrayMap>;
@@ -344,28 +383,28 @@ export type Core = {
   list: CljsFn<List>;
   atom: CljsFn<Atom>;
   volatile_BANG_: CljsFn<Volatile>;
-  seq: CljsFn<Seq>;
-  rest: CljsFn<Seq>;
-  next: CljsFn<Seq>;
+  seq: (<C>(c: C) => CljfColl<Elem<C>>) & CljsFn<Seq>;
+  rest: (<C>(c: C) => CljfColl<Elem<C>>) & CljsFn<Seq>;
+  next: (<C>(c: C) => CljfColl<Elem<C>>) & CljsFn<Seq>;
   cons: CljsFn<Seq>;
   keys: CljsFn<Seq>;
   vals: CljsFn<Seq>;
-  map: SeqFn;
-  filter: SeqFn;
-  remove: SeqFn;
+  map: SeqFn & { cljs$core$IFn$_invoke$arity$2<F, C>(f: F, c: C): CljfColl<Ret<F>> };
+  filter: KeepingFn;
+  remove: KeepingFn;
   keep: SeqFn;
   mapcat: SeqFn;
   concat: CljsFn<Seq>;
   map_indexed: SeqFn;
   range: CljsFn<Seq>;
-  take: SeqFn;
-  drop: SeqFn;
-  take_while: SeqFn;
-  drop_while: SeqFn;
-  sort: CljsFn<Seq>;
-  sort_by: CljsFn<Seq>;
-  distinct: SeqFn;
-  reverse: CljsFn<Seq>;
+  take: KeepingFn;
+  drop: KeepingFn;
+  take_while: KeepingFn;
+  drop_while: KeepingFn;
+  sort: { cljs$core$IFn$_invoke$arity$1<C>(c: C): CljfColl<Elem<C>>; cljs$core$IFn$_invoke$arity$2<F, C>(f: F, c: C): CljfColl<Elem<C>> } & CljsFn<Seq>;
+  sort_by: { cljs$core$IFn$_invoke$arity$2<F, C>(f: F, c: C): CljfColl<Elem<C>> } & CljsFn<Seq>;
+  distinct: SeqFn & { cljs$core$IFn$_invoke$arity$1<C>(c: C): CljfColl<Elem<C>> };
+  reverse: (<C>(c: C) => CljfColl<Elem<C>>) & CljsFn<Seq>;
   partition: CljsFn<Seq>;
   partition_all: SeqFn;
   interleave: CljsFn<Seq>;
