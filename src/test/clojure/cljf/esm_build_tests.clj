@@ -1445,6 +1445,19 @@
         (is (= [] (build "(defn g ^[{:y [? number]}] [] {:y 1})
                           (defn f [] (.toFixed (:y (g) 0)))"
                          {:ts-check {:tsc test-tsc :tsconfig (str (io/file ts "tsconfig.json")) :strict-null true}}))))
+      (testing "with :strict-null, a nilable map's lookup and a nilable collection's element may be nil, but with a
+                default or of a collection made of it; its keys are checked either way"
+        (let [code "(defn f [^[or {:x number} nil] m ^[or [vector string] nil] v]
+                      [(.toFixed (:x m))
+                       (.toFixed (:x m 0))
+                       (.toFixed (get m :x 0))
+                       (:y m)
+                       (.toUpperCase (first v))
+                       (.toUpperCase (first (vec v)))
+                       (.toUpperCase (nth v 0 \"\"))])"]
+          (is (= [[6 "TS2345"]] (build code)))
+          (is (= [[3 "TS2531"] [6 "TS2345"] [7 "TS2531"]]
+                 (build code {:ts-check {:tsc test-tsc :tsconfig (str (io/file ts "tsconfig.json")) :strict-null true}})))))
       (testing "a :strict-null set's namespaces are checked for null, not those whose types they import"
         (let [ms      (- (System/currentTimeMillis) 60000)
               sources (into {} [(write-source! src 'test.sn

@@ -56,7 +56,7 @@ export declare class Keyword<F extends string = string> extends CljsValue {
   // (:k m), of a typed map its value's type (of this, so that a union of
   // keywords, whose signatures would differ in F, can be called)
   cljs$core$IFn$_invoke$arity$1<K, M>(this: K, m: M): LookupK<M, K>;
-  cljs$core$IFn$_invoke$arity$2<K, M, D>(this: K, m: M, nf: D): Exclude<LookupK<M, K>, undefined> | D;
+  cljs$core$IFn$_invoke$arity$2<K, M, D>(this: K, m: M, nf: D): LookupD<M, K, D>;
 }
 declare global {
   type CljfKeyword<F extends string> = Keyword<F>;
@@ -83,8 +83,11 @@ interface Elems<T> {
   cljs$core$IStack$_peek$arity$1?(_: any): T;
 }
 // the type of collection C's elements: a typed one's (a tag's, a vector
-// literal's, a function's keeping them), any for others (the index signature)
-type Elem<C> = C extends { __cljsElems?: infer T } ? T : any;
+// literal's, a function's keeping them), any for others (the index signature).
+// nil has none: a nilable collection's are its collection's (vec of nil is [])
+type Elem<C> = C extends null | undefined ? never : C extends { __cljsElems?: infer T } ? T : any;
+// an element of C taken out of it (first, nth, a vector's get): of nil, nil
+type ElemOrNil<C> = Elem<C> | Extract<C, null | undefined>;
 // the result of function F, any for a non-function (a keyword, a map)
 type Ret<F> = F extends (...args: any[]) => infer R ? R : any;
 
@@ -102,18 +105,22 @@ export declare class CljsMap<T = any> extends CljsColl {
   __cljsNotMap?: undefined;
   // of this rather than T, so that a union of maps can be looked up in
   cljs$core$ILookup$_lookup$arity$2?<M, K>(this: M, _: any, k: K & CheckKey<M, K>): LookupK<M, K>;
-  // with a default (:or), an optional key's value isn't undefined: a key
-  // a map doesn't have is the default
-  cljs$core$ILookup$_lookup$arity$3?<M, K, D>(this: M, _: any, k: K & CheckKey<M, K>, nf: D): Exclude<LookupK<M, K>, undefined> | D;
+  cljs$core$ILookup$_lookup$arity$3?<M, K, D>(this: M, _: any, k: K & CheckKey<M, K>, nf: D): LookupD<M, K, D>;
 }
-// the type of key F's value in M, any but in a typed map
-type Lookup<M, F extends string> = M extends CljsMap<infer T> ? (F extends keyof T ? T[F] : any) : any;
+// the type of key F's value in M, any but in a typed map, nil in nil (a
+// nilable map's lookup may be nil)
+type Lookup<M, F extends string> = M extends null | undefined ? M
+  : M extends CljsMap<infer T> ? (F extends keyof T ? T[F] : any) : any;
 // of key K: a keyword's value in a typed map, else an element of a typed
 // collection (a vector's index), else any
-type LookupK<M, K> = K extends Keyword<infer F> ? Lookup<M, F> : Elem<M>;
+type LookupK<M, K> = K extends Keyword<infer F> ? Lookup<M, F> : ElemOrNil<M>;
+// with a default (:or), an optional key's value isn't undefined, nor a nil
+// map's: a key a map doesn't have is the default
+type LookupD<M, K, D> = Exclude<LookupK<NonNullable<M>, K>, undefined> | D;
 // the keys a lookup in M may name: any but a tag's, those of its values' type
 // (a type with __cljsClosed, which other values' index signatures make any)
-type MapKeys<M> = M extends { __cljsClosed?: infer C; __cljsMap?: infer T }
+type MapKeys<M> = M extends null | undefined ? never
+  : M extends { __cljsClosed?: infer C; __cljsMap?: infer T }
   ? (unknown extends C ? string : keyof Exclude<T, undefined> & string)
   : string;
 // a requirement a keyword key M doesn't have fails, naming its keys
@@ -325,16 +332,16 @@ export type Core = {
   // -lookup the compiler tries first does)
   get: {
     cljs$core$IFn$_invoke$arity$2<M, K>(m: M, k: K): LookupK<M, K>;
-    cljs$core$IFn$_invoke$arity$3<M, K, D>(m: M, k: K, nf: D): Exclude<LookupK<M, K>, undefined> | D;
+    cljs$core$IFn$_invoke$arity$3<M, K, D>(m: M, k: K, nf: D): LookupD<M, K, D>;
   } & CljsFn<any>;
   // an element of a typed collection (a vector destructured calls nth)
-  first: (<C>(c: C) => Elem<C>) & CljsFn<any>;
-  second: (<C>(c: C) => Elem<C>) & CljsFn<any>;
-  last: (<C>(c: C) => Elem<C>) & CljsFn<any>;
-  peek: (<C>(c: C) => Elem<C>) & CljsFn<any>;
+  first: (<C>(c: C) => ElemOrNil<C>) & CljsFn<any>;
+  second: (<C>(c: C) => ElemOrNil<C>) & CljsFn<any>;
+  last: (<C>(c: C) => ElemOrNil<C>) & CljsFn<any>;
+  peek: (<C>(c: C) => ElemOrNil<C>) & CljsFn<any>;
   nth: {
-    cljs$core$IFn$_invoke$arity$2<C>(c: C, i: any): Elem<C>;
-    cljs$core$IFn$_invoke$arity$3<C>(c: C, i: any, nf: null): Elem<C>;
+    cljs$core$IFn$_invoke$arity$2<C>(c: C, i: any): ElemOrNil<C>;
+    cljs$core$IFn$_invoke$arity$3<C>(c: C, i: any, nf: null): ElemOrNil<C>;
     cljs$core$IFn$_invoke$arity$3<C, D>(c: C, i: any, nf: D): Elem<C> | D;
   } & CljsFn<any>;
   // a map destructured, which a seq of keys and values (& {:keys [...]}) becomes
