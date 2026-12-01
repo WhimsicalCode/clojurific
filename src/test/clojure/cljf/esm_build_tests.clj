@@ -1422,7 +1422,29 @@
           (is (= [] (build code)))
           (is (= [[2 "TS2531"] [3 "TS18047"] [9 "TS18047"] [14 "TS18048"]] (build code (opts true))))
           (is (= [[2 "TS2531"] [3 "TS18047"] [9 "TS18047"] [14 "TS18048"]] (build code (opts '#{test.tags}))))
-          (is (= [] (build code (opts '#{test.other}))))))
+          (is (= [] (build code (opts '#{test.other}))))
+          (testing "without :strict-null, as :tsconfig's strictNullChecks has it"
+            (spit (io/file ts "strict.json") "{\"extends\": \"./tsconfig.json\", \"compilerOptions\": {\"strictNullChecks\": true}}")
+            (is (= [[2 "TS2531"] [3 "TS18047"] [9 "TS18047"] [14 "TS18048"]]
+                   (build code {:ts-check {:tsc test-tsc :tsconfig (str (io/file ts "strict.json"))}}))))))
+      (testing "an async function's calls are its promises, not of its body's inferred result"
+        (is (= [] (build "(defn ^:async label [] \"ok\")
+                          (defn uses [] [(.then (label) identity)])"))))
+      (testing "a dynamic fn's calls aren't of its inferred result; a defclass constructor's tagged params are typed;
+                recur's value isn't checked against a tagged param; a local's test narrows it, with :strict-null,
+                to its types but nil and false, and its else branch to nil or false, not a boolean to never"
+        (let [code "(defn ^:dynamic *hook* [x] \"\")
+                    (defclass Room (constructor [this ^[HTMLElement] el] (js/console.log (.-idd el))))
+                    (defn walk [^[HTMLElement] el] (if (.-hidden el) el (recur (.-parentNode el))))
+                    (defn uses [^[boolean] b] [(.-foo (*hook* 1)) (if b 1 (.valueOf b)) (when-not b (.valueOf b))])
+                    (defn n [^[or string nil] s] (if s (.toUpperCase s) (.toUpperCase s)))"]
+          (is (= [[3 "TS2339"]] (build code)))
+          (is (= [[3 "TS2339"] [6 "TS18047"]]
+                 (build code {:ts-check {:tsc test-tsc :tsconfig (str (io/file ts "tsconfig.json")) :strict-null true}})))))
+      (testing "with :strict-null, a keyword's default leaves an optional key's value defined, as a lookup's"
+        (is (= [] (build "(defn g ^[{:y [? number]}] [] {:y 1})
+                          (defn f [] (.toFixed (:y (g) 0)))"
+                         {:ts-check {:tsc test-tsc :tsconfig (str (io/file ts "tsconfig.json")) :strict-null true}}))))
       (testing "a :strict-null set's namespaces are checked for null, not those whose types they import"
         (let [ms      (- (System/currentTimeMillis) 60000)
               sources (into {} [(write-source! src 'test.sn

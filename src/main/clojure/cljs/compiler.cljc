@@ -1319,6 +1319,11 @@
     (safe-test? env test)
     (if paren? (emits "(" test ")") (emits test))
 
+    ;; for :ts-check, narrowing the local
+    (and (= :local (:op test)) #?(:clj (:ts-check (:options @env/*compiler*)) :cljs false))
+    (emits "/** @type {" (if (= :loop (:local test)) "CljfTruthyLoop" "CljfTruthy") "} */ ("
+           (cc "cljs.core.truth_") ")(" test ")")
+
     :else
     (emits (cc "cljs.core.truth_") "(" test ")")))
 
@@ -2060,7 +2065,10 @@
     (dotimes [i (count exprs)]
       (emitln "const " (temps i) " = " (exprs i) ";"))
     (dotimes [i (count exprs)]
-      (emitln (munge (params i)) " = " (temps i) ";"))
+      ;; a param typed where it's bound (bound-tag) is trusted, as its init
+      ;; is: recur's value isn't checked against it
+      (emitln (munge (params i)) " = "
+              (if (bound-ts-type env (params i)) (str "/** @type {any} */ (" (temps i) ")") (temps i)) ";"))
     (emitln "continue;")))
 
 (defmethod emit* :letfn
@@ -2911,7 +2919,8 @@
       (emits " extends " base))
     (emitln " {")
     (when body
-      (emitln "constructor(" (comma-sep (map munge params)) ") {")
+      ;; its params' type tags, as a fn method's (ts-method-doc)
+      (emitln (ts-method-doc {:env env :params params}) "constructor(" (comma-sep (map munge params)) ") {")
       ;; this is accessible once the base class' constructor returned
       (emitln (if base "let self__;" "const self__ = this;"))
       (emit body)

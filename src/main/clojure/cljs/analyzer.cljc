@@ -2243,12 +2243,15 @@ x                          (not (contains? ret :info)))
             ;; Under :ts-check, an untagged arity's is its body's inferred
             ;; tag's, when it's of primitives (ts-inferred-return)
             (when-let [returns (when fn-var?
-                                 (or (let [infer?  (:ts-check (:options @env/*compiler*))
+                                 ;; not a dynamic var's, which binding rebinds
+                                 (or (let [infer?  (and (:ts-check (:options @env/*compiler*)) (not dynamic))
                                            returns (into {}
                                                      (map (fn [m]
                                                             [(if (:variadic? m) :variadic (:fixed-arity m))
                                                              (or (-> m :form first meta :param-tags)
-                                                                 (when infer?
+                                                                 ;; not an async arity's, whose calls are
+                                                                 ;; promises of its body's value
+                                                                 (when (and infer? (not (-> m :body :env :async)))
                                                                    (ts-inferred-return (infer-tag env (:body m)))))]))
                                                      (:methods init-expr))]
                                        (when (some some? (vals returns)) returns))

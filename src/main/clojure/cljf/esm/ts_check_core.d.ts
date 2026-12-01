@@ -56,7 +56,7 @@ export declare class Keyword<F extends string = string> extends CljsValue {
   // (:k m), of a typed map its value's type (of this, so that a union of
   // keywords, whose signatures would differ in F, can be called)
   cljs$core$IFn$_invoke$arity$1<K, M>(this: K, m: M): LookupK<M, K>;
-  cljs$core$IFn$_invoke$arity$2<K, M, D>(this: K, m: M, nf: D): LookupK<M, K> | D;
+  cljs$core$IFn$_invoke$arity$2<K, M, D>(this: K, m: M, nf: D): Exclude<LookupK<M, K>, undefined> | D;
 }
 declare global {
   type CljfKeyword<F extends string> = Keyword<F>;
@@ -313,12 +313,8 @@ export type Core = {
   mod: CljsFn<number>;
   rand: CljsFn<number>;
   rand_int: CljsFn<number>;
-  // the test of if, when and when-let: a type guard, so that their branches
-  // narrow a local tested to its non-null types (Object, which narrows any
-  // to any). Not generic: inferring the type of a loop local recur sets from
-  // a value computed from it would be circular, which TypeScript resolves
-  // typing it its init's (nil)
-  truth_: ((x: any) => x is Object) & Arities<boolean> & { [k: string]: any };
+  // the test of if, when and when-let; of a local's, cast to CljfTruthy
+  truth_: CljsFn<boolean> & CljfTruthy & CljfTruthyLoop;
   not: CljsFn<boolean>;
   _EQ_: CljsFn<boolean>;
   not_EQ_: CljsFn<boolean>;
@@ -459,6 +455,18 @@ type Overloaded<T> =
     : false;
 
 declare global {
+  // cljs.core/truth_ testing a local: checked for null (strictNullChecks,
+  // where null isn't a {}), a type guard narrowing it as ClojureScript tests
+  // it, to its types but nil and false, and to nil or false; else not
+  // narrowing it, since what's false has no type left
+  type CljfTruthy = null extends {}
+    ? (x: any) => boolean
+    : <T>(x: T) => x is Exclude<T, null | undefined | false>;
+  // of a loop local, not generic: inferring the type of one recur sets from a
+  // value computed from it would be circular, which TypeScript resolves
+  // typing it its init's (nil). Object narrows any to any, and leaves out
+  // false of its else branch's types
+  type CljfTruthyLoop = null extends {} ? (x: any) => boolean : (x: any) => x is Object;
   // the hot reload code a watch's output has (:esm-hmr), which Vite provides
   interface ImportMeta { hot?: any }
   // a #x literal's call of its JSX runtime's jsx or jsxs (cljf.jsx/x casts

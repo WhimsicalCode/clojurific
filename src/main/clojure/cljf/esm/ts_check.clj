@@ -376,7 +376,6 @@
                          (spit config
                            (json/write-str
                              (cond-> {:compilerOptions {:allowJs true :checkJs false :noEmit true :strict false :skipLibCheck true
-                                                        :strictNullChecks strict?
                                                         ;; types the temporaries the compiler declares
                                                         ;; uninitialized (let G__1;) by what's assigned
                                                         ;; to them, such as some->'s in a let binding,
@@ -390,6 +389,8 @@
                                       ;; it keeps unless it sets one: its files are replaced
                                       :files (conj (vec (sort (map #(subs % (inc (count (canonical root)))) paths)))
                                                     (.getName core-dts) (.getName runtimes))}
+                               ;; without :strict-null, the :tsconfig's strictNullChecks
+                               (some? strict) (assoc-in [:compilerOptions :strictNullChecks] strict?)
                                (and (map? (:ts-check opts)) (:tsconfig (:ts-check opts)))
                                (assoc :extends (canonical (:tsconfig (:ts-check opts)))))
                              :escape-slash false))
