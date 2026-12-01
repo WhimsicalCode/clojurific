@@ -17,8 +17,8 @@
 
   :ts-check {:strict-null true} checks them with strictNullChecks, or only
   the namespaces of a set (#{app.core app.*.views}, whose * matches any
-  characters): its namespaces are checked by a second tsc program, run
-  alongside.
+  characters, and \"../lib/src\", a source directory's): its namespaces are
+  checked by a second tsc program, run alongside.
 
   :warnings {:ts-check :error} (or :warnings-as-errors) reports every
   diagnostic, then fails the build with their count, and fails a check that
@@ -289,15 +289,20 @@
         [(inc line) (inc col)]))))
 
 (defn- strict-null-ns
-  "A predicate of the namespaces of a :strict-null set: those it names, and
-  those matching its symbols with a *, which matches any characters, dots
-  too (board.*.gfx is board.text.gfx and board.text.object.gfx)."
+  "A predicate of the namespaces (ns and its source file) of a :strict-null
+  set: those it names, those matching its symbols with a *, which matches
+  any characters, dots too (board.*.gfx is board.text.gfx and
+  board.text.object.gfx), and those whose sources are in the directories
+  its strings name (\"../lib/src\")."
   [strict]
-  (let [patterns (for [s strict :let [s (str s)] :when (string/includes? s "*")]
-                   (re-pattern (string/join ".*" (map #(java.util.regex.Pattern/quote %) (string/split s #"\*" -1)))))]
-    (fn [ns]
+  (let [patterns (for [s strict :when (symbol? s) :let [s (str s)] :when (string/includes? s "*")]
+                   (re-pattern (string/join ".*" (map #(java.util.regex.Pattern/quote %) (string/split s #"\*" -1)))))
+        path     #(.toPath (io/file (canonical %)))
+        dirs     (for [s strict :when (string? s)] (path s))]
+    (fn [ns source-file]
       (or (contains? strict ns)
-          (boolean (some #(re-matches % (str ns)) patterns))))))
+          (boolean (some #(re-matches % (str ns)) patterns))
+          (boolean (some #(.startsWith ^java.nio.file.Path (path source-file) ^java.nio.file.Path %) dirs))))))
 
 (defn diagnostics
   "Runs tsc over the build's inputs ({:ns :source-file}) whose sources are
@@ -377,7 +382,8 @@
                       strict  (let [ts (:ts-check opts)] (when (map? ts) (:strict-null ts)))
                       groups  (if (set? strict)
                                 (let [strict? (strict-null-ns strict)
-                                      {s true l false} (group-by #(strict? (:ns (checked %))) (keys checked))]
+                                      {s true l false} (group-by #(let [{:keys [ns source-file]} (checked %)] (strict? ns source-file))
+                                                         (keys checked))]
                                   (cond-> [] (seq l) (conj [false l]) (seq s) (conj [true s])))
                                 [[(boolean strict) (keys checked)]])]
                   [checked
