@@ -1,3 +1,3 @@
-(ns cljf.x
+(ns cljf.ext
   "Clojurific's extensions to ClojureScript: defclass, defalias, !."
-  (:require-macros [cljf.x]))
+  (:require-macros [cljf.ext]))

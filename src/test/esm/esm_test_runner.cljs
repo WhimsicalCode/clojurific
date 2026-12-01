@@ -11,7 +11,7 @@
 
 (ns esm-test-runner
   (:require [cljf.esm-test]
-            [cljf.x-test]
+            [cljf.ext-test]
             [cljs.async-await-test]
             [cljs.qualified-method-test]
             [cljs.proxy-test]
@@ -79,7 +79,7 @@
 
 (run-tests
   'cljf.esm-test
-  'cljf.x-test
+  'cljf.ext-test
   'cljs.async-await-test
   'cljs.qualified-method-test
   'cljs.proxy-test

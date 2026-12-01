@@ -88,7 +88,7 @@
     :goog-lib-refs (atom #{})
     :libs          (atom {})
     :export-syms   (atom {})
-    ;; cljf.x/defalias's, by name: their tags, and :ts-check's types
+    ;; cljf.ext/defalias's, by name: their tags, and :ts-check's types
     :ts-aliases    (atom (sorted-map))}))
 
 (def ^:dynamic *esm-emitting*
@@ -807,7 +807,7 @@
      [env tag]
      (let [bad   #(throw (ana/error env (str "Invalid TypeScript type tag ^" (pr-str tag)
                                           (when (not= % tag) (str ", at " (pr-str %))))))
-           ;; a cljf.x/defalias of namespace ns: its name in the namespace
+           ;; a cljf.ext/defalias of namespace ns: its name in the namespace
            ;; compiled, else its module's export
            alias (fn [ns sym]
                    (when (contains? (get-in @env/*compiler* [::ana/namespaces ns :cljf.esm/ts-aliases])
@@ -994,7 +994,7 @@
 
 (defn- ts-fn-tag?
   "Whether a local's :ts-check tag, at line of the namespace compiled, is a
-  function's, [fn ...], or names a cljf.x/defalias of one: of a namespace
+  function's, [fn ...], or names a cljf.ext/defalias of one: of a namespace
   required, or of the namespace above line (its emitting lags behind
   analyzing the defaliases after it)."
   [line tag]
@@ -1826,7 +1826,7 @@
     :js-array :const :invoke :new :set! :host-field :host-call})
 
 (defn- js-code
-  "A js* form's code, without a leading JSDoc type cast (cljf.x/!'s), an
+  "A js* form's code, without a leading JSDoc type cast (cljf.ext/!'s), an
   expression's comment."
   [{:keys [code segs]}]
   (string/replace (or code (apply str segs)) #"^\s*/\*\* @type \{[^*]*\} \*/ " ""))
@@ -2764,7 +2764,7 @@
    (defn esm-dts
      "TypeScript declarations of the exports of namespace ns-name, so that
      TypeScript code can import ClojureScript modules, and of its
-     cljf.x/defaliases, any: their typedefs' types are :ts-check's."
+     cljf.ext/defaliases, any: their typedefs' types are :ts-check's."
      [ns-name export-syms]
      (let [defs (get-in @env/*compiler* [::ana/namespaces ns-name :defs])
            doc  (fn [{:keys [doc]}]
@@ -2827,7 +2827,7 @@
          (emitln "var " (string/join ", " (sort @hoist)) ";"))
        (when (seq assigned)
          (emitln "// cljf-ts-assigned: " (string/join " " assigned)))
-       ;; the namespace's cljf.x/defaliases are those it defines now
+       ;; the namespace's cljf.ext/defaliases are those it defines now
        (when ts-aliases
          (swap! env/*compiler* assoc-in [::ana/namespaces ns-name :cljf.esm/ts-aliases]
            (not-empty (into {} (map (fn [[n {:keys [tag]}]] [n tag])) @ts-aliases)))
@@ -3087,7 +3087,7 @@
                                            (= "cljc" ext))
                                        'cljs.core$macros
                                        ns-name)]
-                         ;; its cljf.x/defaliases are those this compile
+                         ;; its cljf.ext/defaliases are those this compile
                          ;; defines (each before its uses), not the last's
                          (swap! env/*compiler* update-in [::ana/namespaces (:name ast)]
                            dissoc :cljf.esm/ts-aliases :cljf.esm/ts-alias-lines)

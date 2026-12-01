@@ -1,7 +1,7 @@
 (ns {{ns}}
   (:require ["cloudflare:workers" :refer [DurableObject]]
             ["hono" :refer [Hono]]
-            [cljf.x :refer [defclass]]))
+            [cljf.ext :refer [defclass]]))
 
 ;; A Durable Object: one instance per name, whose storage outlives the
 ;; Worker's isolates (wrangler.jsonc binds the class as COUNTER). The Worker

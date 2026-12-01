@@ -451,7 +451,7 @@
   and param type tags, which :ts-check casts calls to and checks their
   arguments against, the keywords of vars defined as one, which it types
   them and the vars defined as them by, vars defined as JavaScript values,
-  called directly, and its cljf.x/defalias types."
+  called directly, and its cljf.ext/defalias types."
   [ns-analysis]
   (into {:cljf.esm/ts-aliases (:cljf.esm/ts-aliases ns-analysis)}
     (map (fn [[sym v]]

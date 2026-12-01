@@ -1,4 +1,4 @@
-(ns cljf.x)
+(ns cljf.ext)
 
 (defn- super-calls
   "Form with its (super ...) calls as super*, sets found when it has any."

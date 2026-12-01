@@ -1,5 +1,5 @@
-(ns cljf.x-test
-  (:require [cljf.x :refer [defclass]]
+(ns cljf.ext-test
+  (:require [cljf.ext :refer [defclass]]
             [cljs.test :refer-macros [deftest is testing]]))
 
 (defprotocol IGreet

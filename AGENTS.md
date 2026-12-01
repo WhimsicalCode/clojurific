@@ -5,7 +5,7 @@ without the Closure Compiler. ES modules are its only output: the classic compil
 `goog.provide` output, `:advanced`, `cljs.main`, the classic REPLs, self-hosted `cljs.js`) was
 removed, and upstream changes are adopted by reimplementing them rather than by merging. Its coordinate is `com.whimsical/clojurific`;
 ClojureScript's namespaces stay `cljs.*`, so libraries written for ClojureScript work unchanged,
-and the fork's own are `cljf.*` (`cljf.esm`, `cljf.x`). Read
+and the fork's own are `cljf.*` (`cljf.esm`, `cljf.ext`). Read
 [`README.md`](README.md) (usage, design, known gaps) before changing it.
 
 ## Where things are
@@ -18,7 +18,7 @@ and the fork's own are `cljf.*` (`cljf.esm`, `cljf.x`). Read
 - `src/main/clojure/cljf/esm/mcp.clj` — the REPL's MCP server for coding agents (`:repl {:mcp-port 0}`),
   `src/main/js/cljf/mcp.js` its stdio bridge (`cljf mcp`), see [`docs/mcp.md`](docs/mcp.md)
 - `src/main/cljs/cljf/esm/` — runtime support: `goog.js`, `lazy`, `node_test`, `karma`
-- `src/main/cljs/cljf/x.clj` — extensions to ClojureScript (`defclass`, over the analyzer's `class*`
+- `src/main/cljs/cljf/ext.clj` — extensions to ClojureScript (`defclass`, over the analyzer's `class*`
   and `super*`)
 - `src/main/cljs/cljf/jsx.cljc`, `jsx.cljs` — `#x` / `#jsx` literals (reader tags in
   `cljs/tagged_literals.cljc`): hiccup compiled to `react/jsx-runtime` calls, and the runtime

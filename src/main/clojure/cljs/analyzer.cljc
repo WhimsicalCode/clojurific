@@ -3924,7 +3924,7 @@ x                          (not (contains? ret :info)))
   [_ env form _ _]
   (parse-type :defrecord env form) )
 
-;; (class* Name Base [this & params] & body), see cljf.x/defclass: a
+;; (class* Name Base [this & params] & body), see cljf.ext/defclass: a
 ;; JavaScript class expression extending Base (nil for none), its constructor
 ;; evaluating body with this bound once (super* & args) returned. Without the
 ;; params vector (nil), the class has the default constructor.
@@ -4506,6 +4506,24 @@ x                          (not (contains? ret :info)))
        #?(:clj  (find-ns (symbol nstr))
           :cljs (find-macros-ns (symbol nstr)))))))
 
+#?(:clj
+   (def ^:private ext-macros
+     "cljf.ext's macros by name."
+     (delay (require-macros-ns 'cljf.ext nil)
+            (into {} (filter #(.isMacro ^clojure.lang.Var (val %))) (ns-publics 'cljf.ext)))))
+
+(defn- implicit-macro
+  "The cljf.ext macro sym names, which a namespace uses without requiring
+  cljf.ext (as cljs.core's), unless it refers, renames or defines a var of
+  that name."
+  [env sym]
+  (when-let [mvar #?(:clj  (get @ext-macros sym)
+                     :cljs (some-> (find-macros-ns 'cljf.ext) (.findInternedVar sym)))]
+    (when-not (or (some? (gets env :ns :uses sym))
+                  (some? (gets env :ns :renames sym))
+                  (some? (gets @env/*compiler* ::namespaces (gets env :ns :name) :defs sym)))
+      mvar)))
+
 (defn get-expander* [sym env]
   (when-not (or (some? (gets env :locals sym)) ; locals hide macros
                 (and (excluded? env sym) (not (used? env sym))))
@@ -4530,9 +4548,10 @@ x                          (not (contains? ret :info)))
             #?(:clj  (.findInternedVar ^clojure.lang.Namespace (find-ns nsym) sym)
                :cljs (some-> (find-macros-ns nsym) (.findInternedVar sym)))
             ;; can't be done as compiler pass because macros get to run first
-            (when-not (and (lite-mode?) (= 'vector sym))
-              (.findInternedVar ^clojure.lang.Namespace
-                #?(:clj (find-ns 'cljs.core) :cljs (find-macros-ns impl/CLJS_CORE_MACROS_SYM)) sym))))))))
+            (or (when-not (and (lite-mode?) (= 'vector sym))
+                  (.findInternedVar ^clojure.lang.Namespace
+                    #?(:clj (find-ns 'cljs.core) :cljs (find-macros-ns impl/CLJS_CORE_MACROS_SYM)) sym))
+                (implicit-macro env sym))))))))
 
 (defn get-expander
   "Given a sym, a symbol identifying a macro, and env, an analysis environment

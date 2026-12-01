@@ -441,7 +441,7 @@ export default defineConfig({
 });
 ```
 
-In the code, `^:dev/before-load` / `^:dev/after-load`, `shadow.resource` and symbol requires of npm packages work as they are. `shadow.cljs.modern`'s `defclass` is `cljf.x`'s ([Classes](#classes)), `shadow.lazy` is `cljf.esm.lazy`, and lazily loaded namespaces are `:main` entries split by the bundler instead of `:modules` ([Lazy loading](#lazy-loading)). `:test` builds become a `:test-runner` ([Tests](#tests)). See also the [known gaps](#known-gaps).
+In the code, `^:dev/before-load` / `^:dev/after-load`, `shadow.resource` and symbol requires of npm packages work as they are. `shadow.cljs.modern`'s `defclass` is `cljf.ext`'s ([Classes](#classes)), `shadow.lazy` is `cljf.esm.lazy`, and lazily loaded namespaces are `:main` entries split by the bundler instead of `:modules` ([Lazy loading](#lazy-loading)). `:test` builds become a `:test-runner` ([Tests](#tests)). See also the [known gaps](#known-gaps).
 
 ## Interop
 
@@ -503,7 +503,7 @@ A params vector's tag is the function's return type: `(defn label ^[string] [x] 
 
 A map is a ClojureScript map's type, as a map literal is a ClojureScript map (and `[js {...}]` a JavaScript object's, as `#js {...}` is one), giving its keywords' values types (namespaced keywords too): its lookups, by keyword (`(:mode m)`), `get` or destructuring, are typed, so `case` on `(:mode m)` checks its branches and interop with a value is checked, and looking up a key the tag doesn't name fails, unless it's open: `& any` allows other keys, typed `any`, for wide maps of which a function reads a few keys. A tag on a destructured param types its locals: `(defn theme [^[{:mode [or :light :dark]}] {:keys [mode]}] ...)`. Map literals are typed by their keywords' values too, so a literal passed for a tagged param is checked: a wrong value, a missing key (unless optional, `[? ...]`), `{}` or a vector fails; other keys are allowed, as they are in another tag's map passed for one. Maps that aren't literals (`assoc`'s, `merge`'s, a function's) are untyped, as are a literal's keys it doesn't have, and passing one for a map type isn't checked. A `loop` local is typed by its init's and its `recur`s' values.
 
-`cljf.x/defalias` names a tag, so that one type can be written once and used in many: `(defalias Mode [or :light :dark])`, `(defalias Theme {:mode Mode :size [? number]})`. `^[Theme]` is the tag in the namespace, `^[theme/Theme]` where it's required `:as theme`; naming one a namespace doesn't define fails the compile. It emits no code: with `:ts-check`, the namespace's module has a JSDoc `@typedef` of each, and changing one rechecks the namespaces naming it (a namespace using it through another's tags, or another alias, is rechecked once it's recompiled). A namespace outside the checked source directories exports its aliases as `any`, from its `.d.ts`. In a `.cljc` file, Clojure ignores it.
+`cljf.ext/defalias` names a tag, so that one type can be written once and used in many: `(defalias Mode [or :light :dark])`, `(defalias Theme {:mode Mode :size [? number]})`. `^[Theme]` is the tag in the namespace, `^[theme/Theme]` where it's required `:as theme`; naming one a namespace doesn't define fails the compile. It emits no code: with `:ts-check`, the namespace's module has a JSDoc `@typedef` of each, and changing one rechecks the namespaces naming it (a namespace using it through another's tags, or another alias, is rechecked once it's recompiled). A namespace outside the checked source directories exports its aliases as `any`, from its `.d.ts`. In a `.cljc` file, Clojure ignores it.
 
 A param's tag also types the function's calls: `(defn theme [^[or :light :dark] mode] ...)` checks the arguments of `(theme :drak)` and every other call of the arity, in other namespaces too, against the params' tags, so passing a wrong keyword, a number for a `string` or an options object missing a required property fails. Untagged params, a variadic arity's rest param and arguments TypeScript types `any` aren't checked.
 
@@ -519,7 +519,7 @@ In a watch (the Vite plugin's dev server, with `tsCheck` in its `compilerOptions
 
 `:warnings {:ts-check :error}` (or `:warnings-as-errors true`) fails the build after reporting every error, for CI to keep new interop errors out. It also fails when the check can't run: no `tsc`, or a `tsc` that fails without diagnostics.
 
-`:ts-check {:strict-null true}` checks for null too (TypeScript's `strictNullChecks`): a DOM result that may be `null` (`.querySelector`), or a `[or T nil]` tag's value, fails where it's used as a `T` without a check. A check narrows it, as in TypeScript: `if`, `when` and `when-let` of the value (their test, `cljs.core/truth_`, is a type guard excluding `null`), `nil?` and `some?`. `and` of a local narrows it in its other forms (`(and el (.-id el))`), and as an `if`'s or `when`'s test, its body: it tests the local itself rather than a temporary. `cljf.x/!` asserts a value isn't nil, as TypeScript's `expr!` does: `($geom/pad (! (rect object)) 4)` is of the value's type without `null`, and throws when it's nil, unless asserts are elided (`:elide-asserts true`, where it's just the value; Clojure asserts in a `.cljc` file too). An `:or` default leaves a destructured optional key's value defined, `nil` is a React prop left out (a function component's optional props and `:style` values take it), and a `defonce`'s var isn't reported used before it's assigned. `{:strict-null #{app.core app.views}}` checks only those namespaces, so that a project can opt in one namespace at a time; they're checked by a second `tsc` program, run alongside the first. A collection's protocol methods the compiler calls, which the types declare optional, and assignments to a property initially `nil` (`#js {:v nil}`) aren't reported.
+`:ts-check {:strict-null true}` checks for null too (TypeScript's `strictNullChecks`): a DOM result that may be `null` (`.querySelector`), or a `[or T nil]` tag's value, fails where it's used as a `T` without a check. A check narrows it, as in TypeScript: `if`, `when` and `when-let` of the value (their test, `cljs.core/truth_`, is a type guard excluding `null`), `nil?` and `some?`. `and` of a local narrows it in its other forms (`(and el (.-id el))`), and as an `if`'s or `when`'s test, its body: it tests the local itself rather than a temporary. `cljf.ext/!` asserts a value isn't nil, as TypeScript's `expr!` does: `($geom/pad (! (rect object)) 4)` is of the value's type without `null`, and throws when it's nil, unless asserts are elided (`:elide-asserts true`, where it's just the value; Clojure asserts in a `.cljc` file too). An `:or` default leaves a destructured optional key's value defined, `nil` is a React prop left out (a function component's optional props and `:style` values take it), and a `defonce`'s var isn't reported used before it's assigned. `{:strict-null #{app.core app.views}}` checks only those namespaces, so that a project can opt in one namespace at a time; they're checked by a second `tsc` program, run alongside the first. A collection's protocol methods the compiler calls, which the types declare optional, and assignments to a property initially `nil` (`#js {:v nil}`) aren't reported.
 
 `:ts-check {:tsconfig "tsconfig.ts-check.json"}` extends the check's tsconfig with a project's, for what the bundler and the pages provide that TypeScript can't see: `paths` of packages Vite aliases, and declarations of globals pages load with script tags in its `include` (its `files` are replaced by the checked modules):
 
@@ -550,11 +550,11 @@ Other objects (class instances) aren't read, nor inherited properties (`(:toStri
 
 ### Classes
 
-`cljf.x/defclass` (like shadow-cljs' `shadow.cljs.modern/defclass`) defines a JavaScript class, for APIs constructing one with `new` or needing a subclass, e.g. a Cloudflare Durable Object:
+`cljf.ext/defclass` (like shadow-cljs' `shadow.cljs.modern/defclass`) defines a JavaScript class, for APIs constructing one with `new` or needing a subclass, e.g. a Cloudflare Durable Object:
 
 ```clojure
 (ns my.room
-  (:require [cljf.x :refer [defclass]]))
+  (:require ["cloudflare:workers" :refer [DurableObject]]))
 
 (defclass Room
   (extends DurableObject)
@@ -566,6 +566,8 @@ Other objects (class instances) aren't read, nor inherited properties (`(:toStri
 ```
 
 `this` is bound once `(super ...)` has called the base class' constructor, which a constructor without a `(super ...)` call does first with its params. The methods and protocol implementations are `extend-type`'s.
+
+`cljf.ext`'s macros (`defclass`, `defalias`, `!`) need no require, as `cljs.core`'s don't: a namespace that refers, renames or defines a var of the name uses that instead. A `.cljc` file still requires `cljf.ext` (`[cljf.ext :refer [defalias]]`) for Clojure, which has no implicit macros. clj-kondo doesn't know them either: `!` needs `{:linters {:unresolved-symbol {:exclude [!]}}}`, while `defclass` and `defalias` define names, which only a require lets `:lint-as` (`{cljf.ext/defalias clj-kondo.lint-as/def-catch-all}`) handle.
 
 ### JSX literals
 

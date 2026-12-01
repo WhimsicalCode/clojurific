@@ -1430,7 +1430,7 @@
                                    (defn f [^[lib/P] p] [(.-x p) (.-id (.querySelector js/document \"a\"))])"
                                   ms)
                                 (write-source! src 'test.sn-lib
-                                  "(ns test.sn-lib (:require [cljf.x :refer [defalias]]))
+                                  "(ns test.sn-lib (:require [cljf.ext :refer [defalias]]))
                                    (defalias P [js {:x number}])
                                    (defn g [] (.-id (.querySelector js/document \"a\")))"
                                   ms)])]
@@ -1442,14 +1442,21 @@
             (esm/build {:main 'test.sn :output-dir (str (io/file dir "out-sn")) :watch-dirs [(str src)]
                         :ts-check {:tsc test-tsc :strict-null '#{test.sn}}}))
           (is (= [["test_sn.cljs" 2]] @warnings))))
-      (testing "cljf.x/! is its value without null's type, throws on nil with asserts, not without them, and its let
-                isn't wrapped in a function in expression position"
+      (testing "cljf.ext/! is its value without null's type, throws on nil with asserts, not without them, and its let
+                isn't wrapped in a function in expression position; cljf.ext's macros need no require, but in a
+                namespace defining a var of the name"
         (let [sources (into {} [(write-source! src 'test.bang
-                                  "(ns test.bang (:require [cljf.x :as x]))
-                                   (defn f [s] (.-id (x/! (.querySelector js/document s))))
-                                   (defn g [^[or string nil] s] (.toFixed (x/! s) 1))
-                                   (defn h [^[or string nil] s] (.toUpperCase (x/! s)))
-                                   (js/console.log (h \"a\") (try (h nil) (catch :default e (.-name e))))"
+                                  "(ns test.bang (:require [test.bang-own :as own]))
+                                   (defalias S [or string nil])
+                                   (defn f [s] (.-id (! (.querySelector js/document s))))
+                                   (defn g [^[S] s] (.toFixed (! s) 1))
+                                   (defn h [^[S] s] (.toUpperCase (! s)))
+                                   (js/console.log (h \"a\") (try (h nil) (catch :default e (.-name e))) own/r)"
+                                  (- (System/currentTimeMillis) 60000))
+                                (write-source! src 'test.bang-own
+                                  "(ns test.bang-own)
+                                   (defn ! [x] (str \"own-\" x))
+                                   (def r (! 1))"
                                   (- (System/currentTimeMillis) 60000))])
               build   (fn [out opts]
                         (reset! warnings [])
@@ -1462,8 +1469,8 @@
                                             opts)))
                         (let [js (io/file dir out "test" "bang.js")]
                           [@warnings (boolean (re-find #"\(v\d+_\d+ = document\.querySelector\(s\)" (slurp js))) (string/trim (run-node js))]))]
-          (is (= [[[3 "TS2551"]] true "A Error"] (build "out-bang" {})))
-          (is (= [[[3 "TS2551"]] true "A TypeError"] (build "out-bang-elided" {:elide-asserts true})))))
+          (is (= [[[4 "TS2551"]] true "A Error own-1"] (build "out-bang" {})))
+          (is (= [[[4 "TS2551"]] true "A TypeError own-1"] (build "out-bang-elided" {:elide-asserts true})))))
       (testing "^[...] locals are cast to their TypeScript types: names, globals, npm and relative requires'
                 types, generics, unions, functions, object types with optional properties and TypeScript as is"
         (is (= [[7 "TS2339"] [8 "TS2345"] [9 "TS2339"] [10 "TS2339"] [11 "TS2769"] [12 "TS2339"] [13 "TS2339"]
@@ -1661,11 +1668,11 @@
                     ["test_kw.cljs" 3 "TS1360"] ["test_kw.cljs" 4 "TS1360"] ["test_kw.cljs" 4 "TS1360"]
                     ["test_kw.cljs" 4 "TS1360"]]
                    (build false))))))
-      (testing "a cljf.x/defalias names a tag, in its namespace and where it's required; changing it rechecks its
+      (testing "a cljf.ext/defalias names a tag, in its namespace and where it's required; changing it rechecks its
                 uses, an unknown one fails the compile"
         (let [ms      (- (System/currentTimeMillis) 60000)
               lib     (fn [mode]
-                        (str "(ns test.al-lib (:require [cljf.x :refer [defalias]]))
+                        (str "(ns test.al-lib (:require [cljf.ext :refer [defalias]]))
                               (defalias Mode " mode ")
                               (defalias Theme {:mode Mode :size [? number]})
                               (defalias Point [js {:x number}])
@@ -1721,19 +1728,19 @@
                  (cause #(build "(ns test.al (:require [test.al-lib :as lib]))\n(defn f [^[lib/Nope] x] x)"
                                 (lib ":a") (+ (System/currentTimeMillis) 1000)))))
           (is (= "defalias: a name is a symbol of a TypeScript identifier"
-                 (cause #(build uses "(ns test.al-lib (:require [cljf.x :refer [defalias]]))\n(defalias my-mode number)"
+                 (cause #(build uses "(ns test.al-lib (:require [cljf.ext :refer [defalias]]))\n(defalias my-mode number)"
                                 (+ (System/currentTimeMillis) 2000)))))
           (is (= "defalias: a name is a symbol of a TypeScript identifier"
-                 (cause #(build uses "(ns test.al-lib (:require [cljf.x :refer [defalias]]))\n(defalias string number)"
+                 (cause #(build uses "(ns test.al-lib (:require [cljf.ext :refer [defalias]]))\n(defalias string number)"
                                 (+ (System/currentTimeMillis) 3000)))))
           (is (= "defalias: a name is a symbol of a TypeScript identifier"
-                 (cause #(build uses "(ns test.al-lib (:require [cljf.x :refer [defalias]]))\n(defalias class number)"
+                 (cause #(build uses "(ns test.al-lib (:require [cljf.ext :refer [defalias]]))\n(defalias class number)"
                                 (+ (System/currentTimeMillis) 4000)))))
           (is (= "defalias: a name is a symbol of a TypeScript identifier"
-                 (cause #(build uses "(ns test.al-lib (:require [cljf.x :refer [defalias]]))\n(defalias keyword number)"
+                 (cause #(build uses "(ns test.al-lib (:require [cljf.ext :refer [defalias]]))\n(defalias keyword number)"
                                 (+ (System/currentTimeMillis) 5000)))))
           (is (= "defalias: a name is a symbol of a TypeScript identifier"
-                 (cause #(build uses "(ns test.al-lib (:require [cljf.x :refer [defalias]]))\n(defalias uuid number)"
+                 (cause #(build uses "(ns test.al-lib (:require [cljf.ext :refer [defalias]]))\n(defalias uuid number)"
                                 (+ (System/currentTimeMillis) 6000)))))))
       (testing "an invalid type tag fails the compile, naming it"
         (doseq [tag ["[fn string]" "[:nope string]" "[{:x [? string number]}]" "[nope/T]" "[ts \"*/\"]" "[or]" "[?]" "[? string]" "[js string]" "[{\"a\" number}]" "[{& string}]" "[js {& any}]" "[keyword string]" "[uuid string]" "[vector]" "[seq string number]"]]
@@ -1852,7 +1859,7 @@
                    (loop [n 0]
                      (or (some #(when (pred %) %) @events)
                          (when (< n 1800) (Thread/sleep 100) (recur (inc n))))))]
-      (spit a (str "(ns w.a (:require [cljf.x :refer [defalias]]))\n(defn f [] (.querySelectr js/document \"a\"))\n" alias))
+      (spit a (str "(ns w.a (:require [cljf.ext :refer [defalias]]))\n(defn f [] (.querySelectr js/document \"a\"))\n" alias))
       (.setLastModified a (- now 60000))
       (spit (io/file src "b.cljs") b-src)
       (with-redefs [esm/event! (fn [type m] (swap! events conj (assoc m :type type)))]
@@ -1876,7 +1883,7 @@
                 (is (empty? (:outstanding (wait #(= "compiled" (:type %))))))))
             (testing "a recompile checks the namespaces it wrote, the others' problems stay, apart from its own"
               (reset! events [])
-              (spit a (str "(ns w.a (:require [cljf.x :refer [defalias]]))\n(defn f [] (.querySelector js/document \"a\"))\n" alias))
+              (spit a (str "(ns w.a (:require [cljf.ext :refer [defalias]]))\n(defn f [] (.querySelector js/document \"a\"))\n" alias))
               (.setLastModified a now)
               (let [checked (wait #(= "ts-check" (:type %)))]
                 (is (= 1 (:checked checked)))
@@ -1886,7 +1893,7 @@
                 (is (empty? (:outstanding (wait #(= "compiled" (:type %))))))))
             (testing "the problems of a namespace that left the build go"
               (reset! events [])
-              (spit a (str "(ns w.a (:require [cljf.x :refer [defalias]]))\n(defn f [] (.querySelectr js/document \"a\"))\n" alias))
+              (spit a (str "(ns w.a (:require [cljf.ext :refer [defalias]]))\n(defn f [] (.querySelectr js/document \"a\"))\n" alias))
               (.setLastModified a (+ now 2000))
               (is (= [[2 "TS2345"] [2 "TS2551"]] (lines (wait #(= "ts-check" (:type %))))))
               (testing "checking a namespace alone doesn't report the errors of another's its alias types import"
