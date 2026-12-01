@@ -1398,6 +1398,50 @@
                          (.toFixed (first (map str s)))
                          (f [\"a\"] (rest s) st)
                          [(.nope (first [])) (.nope (first (conj v 1))) (.toUpperCase (first st))])"))))
+      (testing ":strict-null checks for null in all namespaces or a set's, not in calls of the protocol methods the
+                compiler emits, assignments to what's initially nil or the typed imports; a nil check narrows a
+                tagged local or param, as does a test of an untagged one (if, when, when-let), in a let in
+                expression position too, which a fn closing over it sees typed, a local and tests, and an and
+                as if's test; an :or default leaves an optional key's value defined; a defonce isn't used before
+                it's assigned; not, without :strict-null, a loop local recur sets from a value computed from it"
+        (let [code "(defn a [] (.-id (.querySelector js/document \"a\")))
+                    (defn b [^[or string nil] s] (.toUpperCase s))
+                    (defn c [^[{:x number}] {:keys [x]}] (let [o #js {:v nil}] (set! (.-v o) 1) (inc x)))
+                    (defn d [] (my-pkg/Box.))
+                    (defn e [^[or string nil] s] (when (some? s) (.toUpperCase s)))
+                    (defn f [] (when-let [el (.querySelector js/document \"a\")] (.-id el)))
+                    (defn g [x] (str (let [^[or Element nil] el (.querySelector js/document x)]
+                                       [(if el (.-id el) \"\") #(.-id el)])))
+                    (defn w [xs] (loop [xs xs m nil]
+                                   (when-let [x (first xs)] (if (and m (> (- x m) 1)) m (recur (rest xs) (max (or m 0) x))))))
+                    (defn h [] (let [a (.querySelector js/document \"a\") b (.querySelector js/document \"b\")]
+                                 (when (and a b) [(.-id a) (.-id b)])))
+                    (defn k [^[{:x [? number]}] {:keys [x] :or {x 0}} ^[{:y [? number]}] {:keys [y]}] [(.toFixed x) (.toFixed y)])
+                    (defonce dd :d) (defn ddd [] dd)"
+              opts #(hash-map :ts-check {:tsc test-tsc :tsconfig (str (io/file ts "tsconfig.json")) :strict-null %})]
+          (is (= [] (build code)))
+          (is (= [[2 "TS2531"] [3 "TS18047"] [9 "TS18047"] [14 "TS18048"]] (build code (opts true))))
+          (is (= [[2 "TS2531"] [3 "TS18047"] [9 "TS18047"] [14 "TS18048"]] (build code (opts '#{test.tags}))))
+          (is (= [] (build code (opts '#{test.other}))))))
+      (testing "a :strict-null set's namespaces are checked for null, not those whose types they import"
+        (let [ms      (- (System/currentTimeMillis) 60000)
+              sources (into {} [(write-source! src 'test.sn
+                                  "(ns test.sn (:require [test.sn-lib :as lib]))
+                                   (defn f [^[lib/P] p] [(.-x p) (.-id (.querySelector js/document \"a\"))])"
+                                  ms)
+                                (write-source! src 'test.sn-lib
+                                  "(ns test.sn-lib (:require [cljf.x :refer [defalias]]))
+                                   (defalias P [js {:x number}])
+                                   (defn g [] (.-id (.querySelector js/document \"a\")))"
+                                  ms)])]
+          (reset! warnings [])
+          (binding [esm/*generated-sources* sources
+                    ana/*cljs-warning-handlers* [(fn [type env extra]
+                                                   (when (= :ts-check type)
+                                                     (swap! warnings conj [(.getName (io/file (str ana/*cljs-file*))) (:line env)])))]]
+            (esm/build {:main 'test.sn :output-dir (str (io/file dir "out-sn")) :watch-dirs [(str src)]
+                        :ts-check {:tsc test-tsc :strict-null '#{test.sn}}}))
+          (is (= [["test_sn.cljs" 2]] @warnings))))
       (testing "^[...] locals are cast to their TypeScript types: names, globals, npm and relative requires'
                 types, generics, unions, functions, object types with optional properties and TypeScript as is"
         (is (= [[7 "TS2339"] [8 "TS2345"] [9 "TS2339"] [10 "TS2339"] [11 "TS2769"] [12 "TS2339"] [13 "TS2339"]
@@ -1639,7 +1683,7 @@
           ;; not above it (k), in every compile
           (is (= [["test_al-lib.cljs" 5 "TS2678"] ["test_al-lib.cljs" 12 "TS2345"] ["test_al.cljs" 3 "TS2339"]
                   ["test_al.cljs" 4 "TS1360"] ["test_al.cljs" 6 "TS2345"] ["test_al.cljs" 6 "TS2339"]
-                  ["test_al.cljs" 6 "TS2531"] ["test_al.cljs" 7 "TS2345"] ["test_al.cljs" 8 "TS1360"]
+                  ["test_al.cljs" 6 "TS18047"] ["test_al.cljs" 7 "TS2345"] ["test_al.cljs" 8 "TS1360"]
                   ["test_al.cljs" 9 "TS1360"]]
                  (build uses (lib "[or :light :dark]") ms)))
           (testing "the .d.ts exports the aliases, as any"
@@ -1648,7 +1692,7 @@
           (testing "changing an alias rechecks its uses in other namespaces"
             (is (= [["test_al-lib.cljs" 5 "TS2678"] ["test_al-lib.cljs" 6 "TS2322"] ["test_al-lib.cljs" 12 "TS2345"]
                     ["test_al.cljs" 3 "TS2339"] ["test_al.cljs" 5 "TS1360"] ["test_al.cljs" 6 "TS2345"]
-                    ["test_al.cljs" 6 "TS2339"] ["test_al.cljs" 6 "TS2531"] ["test_al.cljs" 7 "TS2345"]
+                    ["test_al.cljs" 6 "TS2339"] ["test_al.cljs" 6 "TS18047"] ["test_al.cljs" 7 "TS2345"]
                     ["test_al.cljs" 8 "TS1360"] ["test_al.cljs" 9 "TS1360"]]
                    (build uses (lib "[or :light :dim]") (System/currentTimeMillis)))))
           (is (= "Invalid TypeScript type tag ^[lib/Nope]"
@@ -1695,9 +1739,9 @@
                                    #x [Mine {:anything 1}]
                                    #x [:<> [:my-el {:foo 1}]]
                                    #x [Gen {:items #js [1] :render (fn [v] (.toFixed v))}]
-                                   #x [Cls {:ref r}] #x [Poly {:component \"a\" :href \"/x\"}]])
-                                (defn bad [f]
-                                  [#x [:div {:onClik f}]
+                                   #x [Cls {:ref r}] #x [Poly {:component \"a\" :href \"/x\"}]
+                                   #x [:div {:className (when f \"a\") :onClick (when f f)}]])
+                                (defn bad [f] [#x [:div {:onClik f}]
                                    #x [:div {:onClick \"x\"}]
                                    #x [Button {:label 1}]
                                    #x [Button {}]
@@ -1755,6 +1799,17 @@
                 ["test_jsx.cljs" 17 "TS2322"] ["test_rel.cljs" 2 "TS2353"]]
                (mapv (fn [[file line message]] [file line (re-find #"TS\d+" message)]) (sort @warnings)))
             (pr-str @warnings)))
+      (testing "with :strict-null, a prop's nil is a prop left out (React's undefined)"
+        (reset! warnings [])
+        (binding [esm/*generated-sources* sources
+                  ana/*cljs-warning-handlers* [(fn [type env extra]
+                                                 (when (= :ts-check type)
+                                                   (swap! warnings conj [(.getName (io/file (str ana/*cljs-file*))) (:line env)])))]]
+          (esm/build {:main 'test.jsx :output-dir (str (io/file dir "out-strict")) :watch-dirs [(str src)]
+                      :ts-check {:tsc test-tsc :tsconfig (str (io/file ts "tsconfig.json")) :strict-null true}}))
+        (is (= [["test_jsx.cljs" 11] ["test_jsx.cljs" 12] ["test_jsx.cljs" 13] ["test_jsx.cljs" 14] ["test_jsx.cljs" 15]
+                ["test_jsx.cljs" 16] ["test_jsx.cljs" 17] ["test_rel.cljs" 2]]
+               (sort @warnings))))
       (testing "without :ts-check, the runtime's calls aren't cast"
         (binding [esm/*generated-sources* sources]
           (esm/build {:main 'test.jsx :output-dir (str (io/file dir "out-plain")) :watch-dirs [(str src)]}))

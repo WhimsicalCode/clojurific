@@ -102,7 +102,9 @@ export declare class CljsMap<T = any> extends CljsColl {
   __cljsNotMap?: undefined;
   // of this rather than T, so that a union of maps can be looked up in
   cljs$core$ILookup$_lookup$arity$2?<M, K>(this: M, _: any, k: K & CheckKey<M, K>): LookupK<M, K>;
-  cljs$core$ILookup$_lookup$arity$3?<M, K, D>(this: M, _: any, k: K & CheckKey<M, K>, nf: D): LookupK<M, K> | D;
+  // with a default (:or), an optional key's value isn't undefined: a key
+  // a map doesn't have is the default
+  cljs$core$ILookup$_lookup$arity$3?<M, K, D>(this: M, _: any, k: K & CheckKey<M, K>, nf: D): Exclude<LookupK<M, K>, undefined> | D;
 }
 // the type of key F's value in M, any but in a typed map
 type Lookup<M, F extends string> = M extends CljsMap<infer T> ? (F extends keyof T ? T[F] : any) : any;
@@ -311,7 +313,12 @@ export type Core = {
   mod: CljsFn<number>;
   rand: CljsFn<number>;
   rand_int: CljsFn<number>;
-  truth_: CljsFn<boolean>;
+  // the test of if, when and when-let: a type guard, so that their branches
+  // narrow a local tested to its non-null types (Object, which narrows any
+  // to any). Not generic: inferring the type of a loop local recur sets from
+  // a value computed from it would be circular, which TypeScript resolves
+  // typing it its init's (nil)
+  truth_: ((x: any) => x is Object) & Arities<boolean> & { [k: string]: any };
   not: CljsFn<boolean>;
   _EQ_: CljsFn<boolean>;
   not_EQ_: CljsFn<boolean>;
@@ -322,7 +329,7 @@ export type Core = {
   // -lookup the compiler tries first does)
   get: {
     cljs$core$IFn$_invoke$arity$2<M, K>(m: M, k: K): LookupK<M, K>;
-    cljs$core$IFn$_invoke$arity$3<M, K, D>(m: M, k: K, nf: D): LookupK<M, K> | D;
+    cljs$core$IFn$_invoke$arity$3<M, K, D>(m: M, k: K, nf: D): Exclude<LookupK<M, K>, undefined> | D;
   } & CljsFn<any>;
   // an element of a typed collection (a vector destructured calls nth)
   first: (<C>(c: C) => Elem<C>) & CljsFn<any>;
@@ -433,10 +440,17 @@ type HyphenatedAttributes = { [k: `${string}-${string}`]: unknown };
 // a tag T's of the runtime's JSX.IntrinsicElements I: never for a tag it
 // doesn't have (a misspelled one), any for a custom element (hyphenated)
 type JsxTagProps<I, T> =
-  T extends keyof I ? I[T] & HyphenatedAttributes :
+  T extends keyof I ? Nilable<I[T]> & HyphenatedAttributes :
   string extends T ? any :
   T extends `${string}-${string}` ? any :
   never;
+// a tag's props where ClojureScript's nil (null) may stand for a prop or a
+// style value left out (undefined), as React takes it
+type Nilable<P> = {
+  [K in keyof P]: undefined extends P[K]
+    ? (K extends "style" ? { [S in keyof Exclude<P[K], undefined>]: Exclude<P[K], undefined>[S] | null } : P[K]) | null | undefined
+    : P[K];
+};
 // whether function type T has more than one call signature: matched
 // against two, a single one's are the same
 type Overloaded<T> =

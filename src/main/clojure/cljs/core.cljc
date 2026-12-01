@@ -1037,8 +1037,14 @@
   ([] true)
   ([x] x)
   ([x & next]
-   `(let [and# ~x]
-      (if and# (and ~@next) and#))))
+   (if (core/and (core/symbol? x) (core/contains? (:locals &env) x)
+                 (core/not ('#{boolean seq} (:tag (core/get (:locals &env) x)))))
+     ;; a local is tested itself, not a temporary bound to it, so that
+     ;; :ts-check's TypeScript narrows it in the forms after it (a boolean
+     ;; one's temporary is optimized away, into &&: and-or/optimize)
+     `(if ~x (and ~@next) ~x)
+     `(let [and# ~x]
+        (if and# (and ~@next) and#)))))
 
 (core/defmacro or
   "Evaluates exprs one at a time, from left to right. If a form

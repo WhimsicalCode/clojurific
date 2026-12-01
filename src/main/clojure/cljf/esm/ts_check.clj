@@ -15,6 +15,10 @@
   (declarations of globals pages load with script tags) are checked with the
   copies.
 
+  :ts-check {:strict-null true} checks them with strictNullChecks, or only
+  the namespaces of a set (#{app.core}): its namespaces are checked by a
+  second tsc program, run alongside.
+
   :warnings {:ts-check :error} (or :warnings-as-errors) reports every
   diagnostic, then fails the build with their count, and fails a check that
   can't run (no tsc, a tsc failing without diagnostics)."
@@ -180,7 +184,7 @@
          (map (fn [line]
                 (if-let [[_ alias spec] (re-matches #"import ([\w$]+) from \"cljs-npm-as:([^\"]+)\";" line)]
                   (let [spec (if (string/starts-with? spec ".") (canonical (io/file parent spec)) spec)]
-                    (str "const " alias " = /** @type {" (npm-type spec) "} */ (null);"))
+                    (str "const " alias " = /** @type {" (npm-type spec) "} */ (/** @type {any} */ (null));"))
                   line)))
          (map (fn [line]
                 (if-let [[_ star alias spec] (re-matches #"import (\* as )?([\w$]+) from \"(\.[^\"]*)\";" line)]
@@ -194,7 +198,7 @@
 
                       ;; another compiled namespace
                       (and star (string/starts-with? target (str output File/separator)) (not (shims target)))
-                      (str "var " alias " = /** @type {" (module-type target) "} */ (null);")
+                      (str "var " alias " = /** @type {" (module-type target) "} */ (/** @type {any} */ (null));")
                       ;; a JavaScript file of the sources, from the copy's directory
                       (not (string/starts-with? target (str output File/separator)))
                       (str "import " star alias " from " (json/write-str target :escape-slash false) ";")
@@ -256,12 +260,21 @@
   ClojureScript adds (cljs$core$IFn$_invoke$arity$2, protocol methods),
   whose names are munged, comma expressions the compiler emits for
   let-bound arguments, and the implicit anys of untyped ClojureScript values
-  noImplicitAny reports."
-  [{:keys [code message]}]
+  noImplicitAny reports. With strictNullChecks too: calls of the protocol
+  methods the compiler emits directly, which the map and collection types
+  declare optional, and assignments to what TypeScript typed null from its
+  initial value (core.async's state arrays, a useRef(null)'s current),
+  which ClojureScript's nil doesn't mean, and the typeof test of a defonce's
+  var, which it declares in the branch after it. text is the output's from
+  the diagnostic's position, before its line's before it."
+  [{:keys [code message text before]}]
   (or (= "TS2695" code)
       (and (string/starts-with? code "TS7") (string/includes? message "implicitly"))
       (and (#{"TS2339" "TS2551"} code)
-           (re-find #"^Property '[^']*\$[^']*' does not exist" message))))
+           (re-find #"^Property '[^']*\$[^']*' does not exist" message))
+      (and (= "TS2722" code) (some->> text (re-find #"^\(?[\w$.]*?\)?\.[\w$]*\$[\w$]*\(")))
+      (and (= "TS2322" code) (string/ends-with? message "is not assignable to type 'null'."))
+      (and (= "TS2454" code) (some-> before (string/ends-with? "typeof ")))))
 
 (defn- source-position
   "The ClojureScript [line column] (1-based) of output js' 1-based line and
@@ -311,7 +324,7 @@
 
       :else
       (let [;; the copies, taken holding hold
-            [checked config]
+            [checked configs]
             (hold
               (fn []
                 (let [core-dts (io/file root "cljs-core.d.ts")
@@ -348,51 +361,84 @@
                                              "declare global {\n  interface CljfJsxRuntimes {\n"
                                              (string/join (map second %))
                                              "  }\n}\nexport {};\n"))))
-                      ;; not tsconfig.json, which Vite watches for, reloading pages
-                      ;; when it changes
-                      config  (io/file root "config.json")]
-                  (spit config
-                    (json/write-str
-                      (cond-> {:compilerOptions {:allowJs true :checkJs false :noEmit true :strict false :skipLibCheck true
-                                                 ;; types the temporaries the compiler declares
-                                                 ;; uninitialized (let G__1;) by what's assigned
-                                                 ;; to them, such as some->'s in a let binding,
-                                                 ;; which are otherwise any
-                                                 :noImplicitAny true
-                                                 :target "es2022" :module "esnext" :moduleResolution "bundler"
-                                                 :lib ["esnext" "dom" "dom.iterable"]
-                                                 ;; the copies' relative imports of the goog shims
-                                                 :rootDirs [".." "."]}
-                               ;; with :tsconfig's include, which a tsconfig extending
-                               ;; it keeps unless it sets one: its files are replaced
-                               :files (conj (vec (sort (map #(subs % (inc (count (canonical root)))) (keys checked))))
-                                             (.getName core-dts) (.getName runtimes))}
-                        (and (map? (:ts-check opts)) (:tsconfig (:ts-check opts)))
-                        (assoc :extends (canonical (:tsconfig (:ts-check opts)))))
-                      :escape-slash false))
-                  [checked config])))
-            [lines exit] (try
-                           (let [proc  (-> (ProcessBuilder. ^java.util.List [tsc "-p" (.getName config) "--pretty" "false"])
-                                           (.directory root)
-                                           (.redirectErrorStream true)
-                                           (.start))
-                                 lines (with-open [r (io/reader (.getInputStream proc))] (vec (line-seq r)))]
-                             [lines (.waitFor proc)])
-                           (catch java.io.IOException e
-                             [[(.getMessage e)] -1]))
+                      ;; :strict-null's namespaces, checked by a program of their own
+                      strict  (let [ts (:ts-check opts)] (when (map? ts) (:strict-null ts)))
+                      groups  (if (set? strict)
+                                (let [{s true l false} (group-by #(contains? strict (:ns (checked %))) (keys checked))]
+                                  (cond-> [] (seq l) (conj [false l]) (seq s) (conj [true s])))
+                                [[(boolean strict) (keys checked)]])]
+                  [checked
+                   (vec
+                     (for [[strict? paths] groups]
+                       ;; not tsconfig.json, which Vite watches for, reloading pages
+                       ;; when it changes
+                       (let [config (io/file root (if strict? "config-strict.json" "config.json"))]
+                         (spit config
+                           (json/write-str
+                             (cond-> {:compilerOptions {:allowJs true :checkJs false :noEmit true :strict false :skipLibCheck true
+                                                        :strictNullChecks strict?
+                                                        ;; types the temporaries the compiler declares
+                                                        ;; uninitialized (let G__1;) by what's assigned
+                                                        ;; to them, such as some->'s in a let binding,
+                                                        ;; which are otherwise any
+                                                        :noImplicitAny true
+                                                        :target "es2022" :module "esnext" :moduleResolution "bundler"
+                                                        :lib ["esnext" "dom" "dom.iterable"]
+                                                        ;; the copies' relative imports of the goog shims
+                                                        :rootDirs [".." "."]}
+                                      ;; with :tsconfig's include, which a tsconfig extending
+                                      ;; it keeps unless it sets one: its files are replaced
+                                      :files (conj (vec (sort (map #(subs % (inc (count (canonical root)))) paths)))
+                                                    (.getName core-dts) (.getName runtimes))}
+                               (and (map? (:ts-check opts)) (:tsconfig (:ts-check opts)))
+                               (assoc :extends (canonical (:tsconfig (:ts-check opts)))))
+                             :escape-slash false))
+                         [config (set paths)])))])))
+            results (->> configs
+                         (mapv (fn [[^File config own]]
+                                 (future
+                                   (try
+                                     (let [proc  (-> (ProcessBuilder. ^java.util.List [tsc "-p" (.getName config) "--pretty" "false"])
+                                                     (.directory root)
+                                                     (.redirectErrorStream true)
+                                                     (.start))
+                                           lines (with-open [r (io/reader (.getInputStream proc))] (vec (line-seq r)))]
+                                       [lines (.waitFor proc) own])
+                                     (catch java.io.IOException e
+                                       [[(.getMessage e)] -1 own])))))
+                         (mapv deref))
+            ;; the programs' diagnostics of their own copies (a :strict-null
+            ;; program checks the copies its own import too, which the other
+            ;; one reports), once those of files both check (the tsconfig's)
+            canon (memoize #(canonical (io/file root %)))
+            lines (vec (distinct
+                         (mapcat (fn [[lines _ own]]
+                                   (remove #(when-let [file (second (re-matches diagnostic %))]
+                                              (and (checked (canon file)) (not (own (canon file)))))
+                                           lines))
+                                 results)))
+            ;; tsc exits 1 on the diagnostics noise? leaves out too, but one
+            ;; that fails without any (a crash, a tsc that doesn't run) checked
+            ;; nothing
+            failed (some (fn [[lines exit _]]
+                           (when (and (not (zero? exit)) (not-any? #(re-matches diagnostic %) lines))
+                             lines))
+                     results)
+            src   (memoize #(string/split-lines (slurp (io/file %))))
             maps  (atom {})]
-        ;; tsc exits 1 on the diagnostics noise? leaves out too, but one
-        ;; that fails without any (a crash, a tsc that doesn't run) checked
-        ;; nothing
-        (if (and (not (zero? exit)) (not-any? #(re-matches diagnostic %) lines))
-          {:failed (str ":ts-check: " tsc " failed:\n" (string/join "\n" lines))}
+        (if failed
+          {:failed (str ":ts-check: " tsc " failed:\n" (string/join "\n" failed))}
           {:checked     (mapv :ns (vals checked))
            :diagnostics
            (vec
              (for [l lines
                    :let [[_ file line col code message] (re-matches diagnostic l)
-                         path (some->> file (io/file root) canonical)]
-                   :when (and code (not (noise? {:code code :message message}))
+                         path (some->> file (io/file root) canonical)
+                         [before text] (when (and path (string/ends-with? path ".js"))
+                                         (let [l (nth (src path) (dec (Long/parseLong line)) "")
+                                               c (dec (Long/parseLong col))]
+                                           (when (<= c (count l)) [(subs l 0 c) (subs l c)])))]
+                   :when (and code (not (noise? {:code code :message message :text text :before before}))
                               ;; not another namespace's copy, one an alias's
                               ;; import() type brought in: its check reports
                               ;; its own
@@ -411,7 +457,7 @@
 
                    :else
                    (let [col  (cond-> col
-                                (string/starts-with? (nth (string/split-lines (slurp (io/file path))) (dec line) "") any-var)
+                                (string/starts-with? (nth (src path) (dec line) "") any-var)
                                 (- (count any-var)))
                          smap (or (get @maps js)
                                   (let [f (io/file (str path ".map"))

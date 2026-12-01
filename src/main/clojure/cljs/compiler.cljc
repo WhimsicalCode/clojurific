@@ -895,14 +895,22 @@
        ;; inside the cast's comment
        (if (string/includes? t "*/") (bad tag) t))))
 
-(defn- ts-return-doc
-  "For :ts-check, the JSDoc giving a fn method its params vector's ^[...]
-  return type tag, which TypeScript checks its returns against."
-  [{:keys [form env]}]
+(declare bound-ts-type)
+
+(defn- ts-method-doc
+  "For :ts-check, the JSDoc giving a fn method its params' ^[...] type tags
+  (bound-ts-type) and its params vector's return type tag, which TypeScript
+  checks its returns against."
+  [{:keys [form env params]}]
   #?(:clj
      (when (:ts-check (:options @env/*compiler*))
-       (when-let [tag (-> form first meta :param-tags)]
-         (str "/** @return {" (ts-type env tag) "} */ ")))))
+       (let [doc (str (apply str (keep (fn [p]
+                                         (when-let [t (bound-ts-type env p)]
+                                           (str "@param {" t "} " (munge p) " ")))
+                                   params))
+                      (when-let [tag (-> form first meta :param-tags)]
+                        (str "@return {" (ts-type env tag) "} ")))]
+         (when (seq doc) (str "/** " doc "*/ "))))))
 
 (defn- ts-arity-tag
   "Of a call of var info with n args, the arity called's entry of tags (by
@@ -957,6 +965,32 @@
             (:param-tags m) (:param-tags m)
             (= 'js (:tag m)) 'js))
         [(meta form) (meta binding)]))
+
+(defn- bound-tag
+  "The ^[...] or ^js tag of binding (a let local's or a fn param's), for
+  :ts-check given where it's bound rather than where it's used: its uses are
+  then plain, so that TypeScript narrows them (a nil? check, a when). Not a
+  loop local's, which recur reassigns, nor others' (catch, letfn), which are
+  cast where they're used."
+  [binding]
+  (when (#{:let :arg} (:local binding))
+    (local-ts-tag nil (:name binding))))
+
+(defn- bound-ts-type
+  "For :ts-check, the TypeScript type binding is given where it's bound, of
+  its bound-tag, any for ^js; env resolves the tag's names."
+  [env binding]
+  #?(:clj
+     (when (:ts-check (:options @env/*compiler*))
+       (when-let [tag (bound-tag binding)]
+         (if (vector? tag) (ts-type env tag) "any")))))
+
+(defn- emit-bound-init
+  "Emits the init of binding, cast to its bound-ts-type t if it has one."
+  [t init]
+  (if t
+    (emits "/** @type {" t "} */ (" init ")")
+    (emits init)))
 
 (defn- ts-fn-tag?
   "Whether a local's :ts-check tag, at line of the namespace compiled, is a
@@ -1040,11 +1074,18 @@
               ;; for :ts-check (cljf.esm.ts-check), ^js locals are any: tagged
               ;; where used or bound, not inferred from an npm call's result;
               ;; ^[...] type tags are casts to their TypeScript type
-              (let [tag (when (and (:ts-check options) (= :local (:op ast)))
-                          (local-ts-tag form (-> ast :info :name)))]
+              (let [bound (bound-tag ast)
+                    tag   (when (and (:ts-check options) (= :local (:op ast)))
+                            (let [tag (local-ts-tag form (-> ast :info :name))]
+                              ;; not a tag its binding was cast to (a macro's
+                              ;; symbol, tagged, used where it's bound too)
+                              (when-not (= tag bound) tag)))]
                 (cond
+                  ;; a use's tag overrides its binding's, which it needn't
+                  ;; overlap with
                   (vector? tag)
-                  (emits "/** @type {" #?(:clj (ts-type env tag) :cljs "any") "} */ (" info ")")
+                  (emits "/** @type {" #?(:clj (ts-type env tag) :cljs "any") "} */ ("
+                         (when bound "/** @type {any} */ (") info (when bound ")") ")")
 
                   (= 'js tag)
                   (emits "/** @type {any} */ (" info ")")
@@ -1256,20 +1297,46 @@
     (or ('#{boolean seq} (ana/js-prim-ctor->tag tag tag))
         (truthy-constant? e))))
 
+(defn- and-of-local?
+  "Whether ast is an and whose first form is a local, (if x y x), as
+  cljs.core/and expands to."
+  [{:keys [op test else unchecked]}]
+  (and (= :if op) (not unchecked)
+       (= :local (:op test))
+       (= (dissoc test :env) (dissoc else :env))))
+
+(defn- emit-test
+  "Emits if's test, as a JavaScript boolean: (if x y x) of an and as
+  truth_(x) && its then's test, which narrows x in the if's branches (for
+  :ts-check's TypeScript), the value truthy exactly when the and's is. A
+  test is parenthesized when paren?, as an operand."
+  [env test paren?]
+  (cond
+    (and-of-local? test)
+    (emits (when paren? "(") #(emit-test env (:test test) true) " && " #(emit-test env (:then test) true)
+           (when paren? ")"))
+
+    (safe-test? env test)
+    (if paren? (emits "(" test ")") (emits test))
+
+    :else
+    (emits (cc "cljs.core.truth_") "(" test ")")))
+
 (defmethod emit* :if
   [{:keys [test then else env unchecked]}]
   (let [context (:context env)
-        checked (not (or unchecked (safe-test? env test)))]
+        expr?   (= :expr context)
+        test-js (if unchecked
+                  #(if expr? (emits "(" test ")") (emits test))
+                  #(emit-test env test expr?))]
     (cond
       (truthy-constant? test) (emitln then)
       (falsey-constant? test) (emitln else)
       :else
-      (if (= :expr context)
-        (emits "(" (when checked (cc "cljs.core.truth_")) "(" test ")?" then ":" else ")")
+      (if expr?
+        (emits "(" test-js "?" then ":" else ")")
         (do
-          (if checked
-            (emitln (cc "if(cljs.core.truth_(") test ")){")
-            (emitln "if(" test "){"))
+          (emitln "if(" test-js "){")
           (emitln then "} else {")
           (emitln else "}"))))))
 
@@ -1532,7 +1599,11 @@
   [expr recurs type params]
   (binding [*hoisted-locals* (atom [])]
     #?(:clj
-       (let [decl-str #(when-let [locals (seq %)] (str "let " (string/join ", " locals) ";"))]
+       (let [decl-str #(when (seq %)
+                         (str (when-let [locals (seq (remove vector? %))]
+                                (str "let " (string/join ", " locals) ";"))
+                              (apply str (for [[local t] (filter vector? %)]
+                                           (str "/** @type {" t "} */ let " local ";")))))]
          (if-let [{:keys [marker decls]} *fn-decls*]
            (let [n (count @decls)]
              (swap! decls assoc n nil)
@@ -1560,7 +1631,7 @@
   [{expr :body :keys [type name params env recurs] :as f}]
   (let [async (:async env)]
     (emit-wrap env
-               (emits "(" (ts-return-doc f) (when async "async ") "function " (munge name) "(")
+               (emits "(" (ts-method-doc f) (when async "async ") "function " (munge name) "(")
                (emit-fn-params params)
                (emits "){")
                (emit-fn-body expr recurs type params)
@@ -1588,7 +1659,7 @@
           delegate-name (str mname "__delegate")
           async (:async env)]
       (emitln "/*@__PURE__*/(function() { ")
-      (emits "const " delegate-name " = " (ts-return-doc f) (when async "async ") "function (")
+      (emits "const " delegate-name " = " (ts-method-doc f) (when async "async ") "function (")
       (doseq [param params]
         (emit param)
         (when-not (= param (last params)) (emits ",")))
@@ -1820,9 +1891,10 @@
   "Returns ast, analyzed in any context, as an AST of statements assigning its
   value to the local named target (a munged name) in each of its tail
   positions, nil if it can't."
-  [ast target]
+  ([ast target] (assign-tails ast target nil))
+  ([ast target cast]
   (let [env  (assoc (:env ast) :context :statement)
-        tail #(assign-tails % target)]
+        tail #(assign-tails % target cast)]
     (case (:op ast)
       :if (let [then (tail (:then ast))
                 else (tail (:else ast))]
@@ -1846,11 +1918,13 @@
       :throw (assoc ast :env env)
       :recur ast
       (when-let [val (->expr ast)]
-        {:op ::assign :env env :target target :val val :children [:val]}))))
+        {:op ::assign :env env :target target :cast cast :val val :children [:val]})))))
 
 (defmethod emit* ::assign
-  [{:keys [target val]}]
-  (emitln target " = " val ";"))
+  [{:keys [target cast val]}]
+  (emits target " = ")
+  (emit-bound-init cast val)
+  (emitln ";"))
 
 (defmethod emit* :do
   [{:keys [statements ret env] :as ast}]
@@ -1891,8 +1965,8 @@
   locals, which the enclosing fn body declares. Like those of lets in statement
   position, they're renamed apart from the fn's other locals; fns created in
   loops capture them by value (loop-lets), as they do the locals of lets in
-  statement position."
-  [bindings expr]
+  statement position. env is the let's."
+  [bindings expr env]
   (binding [*lexical-renames*
             (into *lexical-renames*
               (map (fn [binding]
@@ -1900,9 +1974,13 @@
                    bindings))]
     (emits "(")
     (doseq [{:keys [init] :as binding} bindings]
-      (swap! *hoisted-locals* conj (munge binding))
-      (emit binding)
-      (emits " = " init ", "))
+      (let [t (bound-ts-type env binding)]
+        ;; declared of its type, which a fn closing over it sees
+        (swap! *hoisted-locals* conj (cond-> (munge binding) t (vector t)))
+        (emit binding)
+        (emits " = ")
+        (emit-bound-init t init)
+        (emits ", ")))
     (emits expr ")")))
 
 (defn- emit-let-scope
@@ -1924,10 +2002,13 @@
         ;; than from an IIFE, in a fn body: at a namespace's top level the
         ;; statements would run in module scope, its locals module variables
         ;; (a loop over them is much slower than over an IIFE's locals)
-        (let [assign (when (and *hoisted-locals*
+        (let [t      (when-not is-loop (bound-ts-type env binding))
+              assign (when (and *hoisted-locals*
                                 (statement-tail? init)
                                 (not (uses-fn-scope? init)))
-                       (assign-tails init (munge binding)))]
+                       (assign-tails init (munge binding) t))]
+          ;; declared of its type, which a fn closing over it sees
+          (when (and assign t) (emits "/** @type {" t "} */ "))
           ;; recur assigns loop locals, and the tails an assigned binding
           (emits (if (or is-loop assign) "let " "const "))
           (emit binding) ; Binding will be treated as a var
@@ -1943,7 +2024,9 @@
                 (emit binding)
                 (emitln " = " init ";"))
             :else
-            (emitln " = " init ";"))))
+            (do (emits " = ")
+                (emit-bound-init t init)
+                (emitln ";")))))
       (when is-loop (emitln "while(true){"))
       (emits expr)
       (when is-loop
@@ -1958,7 +2041,7 @@
                            (not (uses-fn-scope? ast)))
                   (->expr expr))]
     (if hoisted
-      (emit-hoisted-let bindings hoisted)
+      (emit-hoisted-let bindings hoisted env)
       (emit-let-scope ast is-loop))))
 
 (defmethod emit* :let [ast]
@@ -2171,7 +2254,10 @@
                  [f nil]))))
           [f nil])
         ;; :ts-check's cast of a call to its arity's ^[...] return type tag
-        ts-ret (when (= :var (:op (:fn expr))) (ts-call-type env info args))
+        ;; (not of not's and count's inlined operators, whose type it is:
+        ;; a cast of !(x == null) wouldn't narrow x)
+        ts-ret (when (and (= :var (:op (:fn expr))) (not opt-not?) (not opt-count?))
+                 (ts-call-type env info args))
         ;; and checks of its arguments against its params' (in the calls of
         ;; fns, whatever their arguments)
         targs  (if (= :var (:op (:fn expr))) (ts-checked-args env info args) args)]
