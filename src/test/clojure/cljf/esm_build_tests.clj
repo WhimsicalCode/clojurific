@@ -1560,6 +1560,24 @@
                 (esm/build {:main 'test.sn :output-dir (str (io/file dir "out-sn-dir")) :watch-dirs [(str src)]
                             :ts-check {:tsc test-tsc :strict-null strict}}))
               (is (= expected (set @warnings)))))))
+      (testing "with :strict-null, a namespace named without a require, imported after the code, isn't used before
+                it's assigned"
+        (let [ms      (- (System/currentTimeMillis) 60000)
+              sources (into {} [(write-source! src 'test.late
+                                  "(ns test.late (:require [test.late-mid]))
+                                   (js/console.log (name test.late-lib/mode))"
+                                  ms)
+                                (write-source! src 'test.late-mid "(ns test.late-mid (:require [test.late-lib]))" ms)
+                                (write-source! src 'test.late-lib "(ns test.late-lib) (def mode :a)" ms)])]
+          (reset! warnings [])
+          (binding [esm/*generated-sources* sources
+                    ana/*cljs-warning-handlers* [(fn [type env extra]
+                                                   (when (= :ts-check type)
+                                                     (swap! warnings conj [(:line env) (:message extra)])))]]
+            (esm/build {:main 'test.late :output-dir (str (io/file dir "out-late")) :watch-dirs [(str src)]
+                        :ts-check {:tsc test-tsc :strict-null true}}))
+          (is (re-find #"(?m)^import \* as test\$late_lib " (slurp (io/file dir "out-late" "test" "late.js"))))
+          (is (= [] @warnings))))
       (testing "cljf.ext/! is its value without null's type, throws on nil with asserts, not without them, and its let
                 isn't wrapped in a function in expression position; cljf.ext's macros need no require, but in a
                 namespace defining a var of the name"

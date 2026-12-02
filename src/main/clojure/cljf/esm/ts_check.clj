@@ -193,13 +193,13 @@
                     (cond
                       (and star (core target))
                       (let [[^File dts t] (core target)]
-                        (str "var " alias " = /** @type {" (if t "" "typeof ") "import("
-                             (json/write-str (canonical dts) :escape-slash false) ")" (some->> t (str "."))
-                             "} */ (/** @type {any} */ (null));"))
+                        [(str "var " alias " = /** @type {" (if t "" "typeof ") "import("
+                              (json/write-str (canonical dts) :escape-slash false) ")" (some->> t (str "."))
+                              "} */ (/** @type {any} */ (null));")])
 
                       ;; another compiled namespace
                       (and star (string/starts-with? target (str output File/separator)) (not (shims target)))
-                      (str "var " alias " = /** @type {" (module-type target) "} */ (/** @type {any} */ (null));")
+                      [(str "var " alias " = /** @type {" (module-type target) "} */ (/** @type {any} */ (null));")]
                       ;; a JavaScript file of the sources, from the copy's directory
                       (not (string/starts-with? target (str output File/separator)))
                       (str "import " star alias " from " (json/write-str target :escape-slash false) ";")
@@ -209,6 +209,18 @@
                          (not (some-> (re-find keyword-var line) second typed))
                          (not (some-> (re-find js-var line) second js-typed)))
                     (->> (str any-var))))))
+         ;; the vars of compiled namespaces' imports (vectors above), all on
+         ;; the first one's line: the imports of namespaces the code names
+         ;; without requiring them follow it, which ES modules' hoisted
+         ;; imports allow, but a var used before it's assigned fails with
+         ;; strictNullChecks
+         (#(let [vars (filter vector? %)
+                 at   (first (keep-indexed (fn [i line] (when (vector? line) i)) %))]
+             (map-indexed (fn [i line]
+                            (cond (= i at)       (string/join " " (map peek vars))
+                                  (vector? line) ""
+                                  :else          line))
+                          %)))
          ;; calls of JavaScript values' vars, which run with .call(null, ...),
          ;; called directly, so their arguments are checked
          (map #(string/replace % #"\.call\(/\* cljf-ts-call \*/ null(,|\))"
