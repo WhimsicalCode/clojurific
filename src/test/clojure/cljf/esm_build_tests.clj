@@ -1398,6 +1398,68 @@
                          (.toFixed (first (map str s)))
                          (f [\"a\"] (rest s) st)
                          [(.nope (first [])) (.nope (first (conj v 1))) (.toUpperCase (first st))])"))))
+      (testing "[for [T bound] [fn [params] ret]] on a params vector is the fn's generic signature: a call infers
+                its type params from the arguments, checks them against their bounds and is of its result, the
+                body is checked as of the bounds, and [if-nil T a b] gives a result that's nil only when the
+                argument may be"
+        (let [ms    (- (System/currentTimeMillis) 60000)
+              lib   "(ns test.gen (:require [cljf.ext :refer [defalias]]))
+                     (defalias Pt {:x number})
+                     (defn center ^[for [R [or Pt nil]] [fn [R] [if-nil R nil number]]] [r] (when r (:x r)))
+                     (defn pick (^[for [T any] [fn [[vector T]] T]] [v] (first v)) ([v i] (nth v i)))
+                     (defn bad ^[for [T number] [fn [T] T]] [n] \"s\")
+                     (defn arr ^[for [T any] [fn [T] [ts \"Array<T>\"]]] [x] #js [x])
+                     (defn kind ^[for [X [or string nil]] [fn [X] [if-nil X :empty :present]]] [x] (if (nil? x) :empty :present))
+                     (defn opt ^[for [T any] [fn [T] [if-nil T nil number]]] [x] (when x 1))
+                     (defn ^:dynamic dyn ^[for [R [or Pt nil]] [fn [R] [if-nil R nil number]]] [r] (when r (:x r)))
+                     (defn v ^[for [T number] [fn [T [seq any]] T]] [a & more] (.toUpperCase a))
+                     (defn bare ^[for [T any] [fn [vector T] T]] [v a] a)
+                     (defn nest ^[for [T [or string number]] [fn [[for [T string] [fn [T] T]] T] T]] [f x] x)"
+              uses  "(ns test.gen-use (:require [test.gen :as g]))
+                     (defn f [^[{:x number}] p ^[or {:x number} nil] q ^[ts \"unknown\"] u ^[for [T any] [fn [T] T]] id]
+                       [(.toFixed (g/center p))
+                        (.toFixed (g/center q))
+                        (.toUpperCase (g/pick [\"a\"]))
+                        (.toUpperCase (g/pick [1]))
+                        (.toUpperCase (g/pick [1] 0))
+                        (g/center \"no\")
+                        (.toFixed (g/opt u))
+                        (.toUpperCase (id 1))
+                        (.toFixed (g/dyn q))
+                        (case (g/kind \"a\") :present 1 :empty 0)
+                        [(.toUpperCase (g/v 1)) (.toUpperCase (g/v 1 2 3))]])"
+              build (fn [lib uses strict ms]
+                      (reset! warnings [])
+                      (binding [esm/*generated-sources* (into {} [(write-source! src 'test.gen lib ms)
+                                                                  (write-source! src 'test.gen-use uses ms)])
+                                ana/*cljs-warning-handlers* [(fn [type env extra]
+                                                               (when (= :ts-check type)
+                                                                 (swap! warnings conj [ana/*cljs-file* (:line env) (:message extra)])))]]
+                        (esm/build {:main 'test.gen-use :output-dir (str (io/file dir "out-gen")) :watch-dirs [(str src)]
+                                    :ts-check {:tsc test-tsc :strict-null strict}}))
+                      (mapv (fn [[file line message]] [(.getName (io/file (str file))) line (re-find #"TS\d+" message)])
+                        (sort-by (juxt (comp str first) second) @warnings)))
+              cause (fn [lib ms]
+                      (try (build lib "(ns test.gen-use (:require [test.gen]))" false ms) nil
+                           (catch Exception e
+                             (some #(re-find #"The type tag .*" (str (ex-message %)))
+                               (take-while some? (iterate ex-cause e))))))]
+          ;; a call of the untagged arity, of a ^[for ...] local and with a ts type
+          ;; naming the type param are checked too, a dynamic var's and a variadic
+          ;; arity's as of its bounds
+          (is (= [["test_gen-use.cljs" 6 "TS2339"] ["test_gen-use.cljs" 8 "TS2345"] ["test_gen-use.cljs" 10 "TS2339"]
+                  ["test_gen-use.cljs" 13 "TS2339"] ["test_gen-use.cljs" 13 "TS2339"]
+                  ["test_gen.cljs" 5 "TS2322"] ["test_gen.cljs" 10 "TS2339"]]
+                 (build lib uses false ms)))
+          (testing "with :strict-null, unknown may be nil, and a non-nil argument's result is b only"
+            (is (= [["test_gen-use.cljs" 4 "TS2531"] ["test_gen-use.cljs" 6 "TS2339"] ["test_gen-use.cljs" 8 "TS2345"]
+                    ["test_gen-use.cljs" 9 "TS2531"] ["test_gen-use.cljs" 10 "TS2339"] ["test_gen-use.cljs" 11 "TS2531"]
+                    ["test_gen-use.cljs" 12 "TS2678"] ["test_gen-use.cljs" 13 "TS2339"] ["test_gen-use.cljs" 13 "TS2339"]
+                    ["test_gen.cljs" 5 "TS2322"] ["test_gen.cljs" 10 "TS2339"]]
+                   (build lib uses true ms))))
+          (testing "its params are the fn's"
+            (is (re-find #"has 2 params, its fn 1"
+                  (str (cause "(ns test.gen) (defn v ^[for [T any] [fn [T T] T]] [a] a)" (+ (System/currentTimeMillis) 2000))))))))
       (testing ":strict-null checks for null in all namespaces or a set's, not in calls of the protocol methods the
                 compiler emits, assignments to what's initially nil or the typed imports; a nil check narrows a
                 tagged local or param, as does a test of an untagged one (if, when, when-let), in a let in
@@ -1798,7 +1860,9 @@
                  (cause #(build uses "(ns test.al-lib (:require [cljf.ext :refer [defalias]]))\n(defalias uuid number)"
                                 (+ (System/currentTimeMillis) 6000)))))))
       (testing "an invalid type tag fails the compile, naming it"
-        (doseq [tag ["[fn string]" "[:nope string]" "[{:x [? string number]}]" "[nope/T]" "[ts \"*/\"]" "[or]" "[?]" "[? string]" "[js string]" "[{\"a\" number}]" "[{& string}]" "[js {& any}]" "[keyword string]" "[uuid string]" "[vector]" "[seq string number]"]]
+        (doseq [tag ["[fn string]" "[:nope string]" "[{:x [? string number]}]" "[nope/T]" "[ts \"*/\"]" "[or]" "[?]" "[? string]" "[js string]" "[{\"a\" number}]" "[{& string}]" "[js {& any}]" "[keyword string]" "[uuid string]" "[vector]" "[seq string number]"
+                     "[for [T any] T]" "[for [string any] [fn [string] string]]" "[for [T any T number] [fn [T] T]]"
+                     "[for [my-type any] [fn [my-type] my-type]]" "[if-nil string]"]]
           (is (thrown-with-msg? clojure.lang.ExceptionInfo
                 (re-pattern (str "Invalid TypeScript type tag \\^" (java.util.regex.Pattern/quote tag)))
                 (try (build (str "(defn f [^" tag " x] (.-y x))"))

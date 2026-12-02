@@ -20,6 +20,7 @@
                     [clojure.java.io :as io]
                     [clojure.set :as set]
                     [clojure.string :as string]
+                    [clojure.walk :as walk]
                     [cljs.vendor.clojure.tools.reader :as reader])
      :cljs (:require [cljs.analyzer :as ana]
                      [cljs.analyzer.impl :as ana.impl]
@@ -28,6 +29,7 @@
                      [cljs.tools.reader :as reader]
                      [clojure.set :as set]
                      [clojure.string :as string]
+                     [clojure.walk :as walk]
                      [goog.string :as gstring]))
   #?(:clj (:import [cljs.tagged_literals JSValue]
                    java.lang.StringBuilder
@@ -791,6 +793,28 @@
 
 #?(:clj (declare esm-import-specifier esm-ns-path))
 
+(def ^:private ts-reserved
+  "TypeScript's own types and reserved words, which a type param, a typedef or
+  a .d.ts type can't be named, and a tag's operators, keyword, uuid and
+  collections."
+  '#{any unknown never void undefined null object string number boolean bigint symbol keyword uuid vector seq set
+     or fn ts ? js for if-nil
+     break case catch class const continue debugger default delete do else enum
+     export extends false finally function if implements import in instanceof
+     interface let new package private protected public return static super switch
+     this throw true try typeof var while with yield})
+
+(defn- ts-type-param-name?
+  "Whether sym can name a [for ...] tag's type param."
+  [sym]
+  (and (simple-symbol? sym) (re-matches #"[A-Za-z_$][\w$]*" (name sym)) (not (ts-reserved sym))))
+
+#?(:clj
+   (def ^:dynamic *ts-type-params*
+     "The type params of the [for ...] tags ts-type is in: their names are
+     theirs, not a global's or a cljf.ext/defalias's."
+     #{}))
+
 #?(:clj
    (defn- ts-type
      "The TypeScript type of a type tag, ^[...] (read as :param-tags), for
@@ -803,7 +827,10 @@
      TypeScript as is. keyword is any keyword, uuid a UUID, [vector T],
      [seq T] and [set T] a collection of T's. nil is null,
      strings, numbers, booleans and keywords (cljs.core.Keyword of the
-     keyword) are literal types."
+     keyword) are literal types. [for [T bound ...] [fn ...]] is a generic
+     function, its type params' names paired with their bounds (any for
+     none), and [if-nil T a b] is a when T is nil, b when it can't be, either
+     when it may be, for a result that's nil only when an argument is."
      [env tag]
      (let [bad   #(throw (ana/error env (str "Invalid TypeScript type tag ^" (pr-str tag)
                                           (when (not= % tag) (str ", at " (pr-str %))))))
@@ -819,6 +846,7 @@
                    (let [ns (namespace sym)
                          lib (when (and ns (not= "js" ns)) (ana/resolve-ns-alias env ns nil))]
                      (cond
+                       (and (nil? ns) (contains? *ts-type-params* sym)) (name sym)
                        (nil? ns) (or (alias (-> env :ns :name) sym) (name sym))
                        (= "js" ns) (name sym)
                        (and lib (contains? (::ana/namespaces @env/*compiler*) lib))
@@ -850,6 +878,12 @@
                                   (bad v)
                                   (str (prop k) (when opt "?") ": " (ty (if opt (second v) v))))))
                         "}"))
+           ;; a function's params and result: (p0: A, p1: B) => R
+           fnty  (fn [ty x [params ret :as args]]
+                   (if (and (vector? params) (= 2 (count args)))
+                     (str "(" (string/join ", " (map-indexed #(str "p" %1 ": " (ty %2)) params))
+                          ") => " (ty ret))
+                     (bad x)))
            ty    (fn ty [x]
                    (cond
                      (nil? x) "null"
@@ -858,7 +892,7 @@
                      (= 'keyword x) "CljfKeyword<string>"
                      (= 'uuid x) "CljfUUID"
                      ('#{vector seq set} x) "CljfColl<any>"
-                     (symbol? x) (if ('#{or fn ts ? js} x) (bad x) (tname x))
+                     (symbol? x) (if ('#{or fn ts ? js for if-nil} x) (bad x) (tname x))
                      ;; a ClojureScript map's, open (& any: other keys may be
                      ;; looked up) or not
                      (map? x) (case (get x '& ::closed)
@@ -869,11 +903,34 @@
                      (let [[h & args] x]
                        (case h
                          or (if args (str "(" (string/join " | " (map ty args)) ")") (bad x))
-                         fn (let [[params ret] args]
-                               (if (and (vector? params) (= 2 (count args)))
-                                 (str "((" (string/join ", " (map-indexed #(str "p" %1 ": " (ty %2)) params))
-                                      ") => " (ty ret) ")")
+                         fn (str "(" (fnty ty x args) ")")
+                         ;; a generic function: <T extends bound>(p0: T) => R
+                         for (let [[binds f] args]
+                               (if (and (= 2 (count args)) (vector? binds) (seq binds) (even? (count binds))
+                                        (every? ts-type-param-name? (take-nth 2 binds))
+                                        (apply distinct? (take-nth 2 binds))
+                                        (vector? f) (= 'fn (first f)))
+                                 (let [names (take-nth 2 binds)]
+                                   (binding [*ts-type-params* (into *ts-type-params* names)]
+                                     (str "(<" (string/join ", " (map (fn [[n b]]
+                                                                        (if (= 'any b) (name n) (str (name n) " extends " (ty b))))
+                                                                      (partition 2 binds)))
+                                          ">" (fnty ty f (rest f)) ")")))
                                  (bad x)))
+                         ;; a when t is nil, b when it can't be, either when it may
+                         ;; be: unknown and any may, and without strictNullChecks
+                         ;; ([null] extends [true]), which drops null from unions,
+                         ;; anything but nil may (either without null, which a
+                         ;; conditional type's union keeps there)
+                         if-nil (if (= 3 (count args))
+                                  (let [[t a b] args
+                                        t (ty t) a (ty a) b (ty b)
+                                        nil-only #(str "[Exclude<" t ", null | undefined>] extends [never] ? " a " : " %)]
+                                    (str "([null] extends [true] ? (" (nil-only (str "NonNullable<" a " | " b ">"))
+                                         ") : [unknown] extends [" t "] ? " a " | " b
+                                         " : [Extract<" t ", null | undefined>] extends [never] ? " b " : "
+                                         (nil-only (str a " | " b)) ")"))
+                                  (bad x))
                          js (if (and (= 1 (count args)) (map? (first args)) (not (contains? (first args) '&)))
                               (obj ty (first args) prop)
                               (bad x))
@@ -897,19 +954,80 @@
 
 (declare bound-ts-type)
 
+(defn- ts-signature
+  "Of a params vector's ^[...] tag, a function's own generic signature, [for
+  [T bound ...] [fn [params] ret]]: [binds params ret], else nil (its return
+  type, or an invalid tag, which ts-type reports)."
+  [tag]
+  (when (and (vector? tag) (= 3 (count tag)) (= 'for (first tag)) (vector? (second tag)))
+    (let [[_ binds f] tag]
+      (when (and (vector? f) (= 3 (count f)) (= 'fn (first f)) (vector? (second f)))
+        [binds (second f) (nth f 2)]))))
+
+(defn- ts-subst
+  "Type form x with the type params of smap replaced by their types, not
+  where an inner [for ...] binds the same names."
+  [smap x]
+  (cond
+    (symbol? x) (get smap x x)
+    (map? x) (into {} (map (fn [[k v]] [k (ts-subst smap v)])) x)
+    (and (vector? x) (= 'for (first x)) (vector? (second x)))
+    (let [[_ binds & more] x
+          inner (apply dissoc smap (take-nth 2 binds))]
+      (into ['for (vec (mapcat (fn [[n b]] [n (ts-subst inner b)]) (partition 2 binds)))]
+            (map #(ts-subst inner %)) more))
+    (vector? x) (mapv #(ts-subst smap %) x)
+    :else x))
+
+(defn- ts-bounded
+  "Of a generic signature's binds, type form x with its type params replaced
+  by their bounds (any for none), the bounds naming others resolved too
+  (cyclic ones, which TypeScript reports, aren't)."
+  [binds x]
+  (let [bounds (into {} (map vec) (partition 2 binds))
+        smap (reduce (fn [smap _] (into {} (map (fn [[n b]] [n (ts-subst smap b)])) smap)) bounds bounds)]
+    (ts-subst smap x)))
+
+(defn- ts-form-tag
+  "Type form t as a tag: ^[...] reads [vector] as the collection operator
+  without its element, not a bare vector."
+  [t]
+  (if (vector? t) t ['or t]))
+
 (defn- ts-method-doc
   "For :ts-check, the JSDoc giving a fn method its params' ^[...] type tags
   (bound-ts-type) and its params vector's return type tag, which TypeScript
-  checks its returns against."
+  checks its returns against. A generic signature's ([for ...], see ts-type)
+  are its type params' @template, for [ts ...] types naming them, and its
+  params' types, by position, unless their own tags give them, and its return
+  type, each with its type params replaced by their bounds: the body is
+  checked as of its bounds (TypeScript defers the conditional types of a type
+  param, which lookups in a map are), its calls as generic, but a variadic
+  arity's (its params include the rest param), which are of its return type
+  as of its bounds (ts-call-signature)."
   [{:keys [form env params]}]
   #?(:clj
      (when (:ts-check (:options @env/*compiler*))
-       (let [doc (str (apply str (keep (fn [p]
-                                         (when-let [t (bound-ts-type env p)]
-                                           (str "@param {" t "} " (munge p) " ")))
-                                   params))
-                      (when-let [tag (-> form first meta :param-tags)]
-                        (str "@return {" (ts-type env tag) "} ")))]
+       (let [tag (-> form first meta :param-tags)
+             doc (if-let [[binds fparams ret] (ts-signature tag)]
+                   (do (ts-type env tag)
+                       (when (not= (count fparams) (count params))
+                         (throw (ana/error env (str "The type tag ^" (pr-str tag) " has " (count fparams)
+                                                    " params, its fn " (count params)))))
+                       (str (binding [*ts-type-params* (into *ts-type-params* (take-nth 2 binds))]
+                              (apply str (for [[n b] (partition 2 binds)]
+                                           (str "@template " (when-not (= 'any b) (str "{" (ts-type env (ts-form-tag b)) "} ")) n " "))))
+                            (apply str (map (fn [p t]
+                                              (str "@param {" (or (bound-ts-type env p) (ts-type env (ts-form-tag (ts-bounded binds t))))
+                                                   "} " (munge p) " "))
+                                            params fparams))
+                            "@return {" (ts-type env (ts-form-tag (ts-bounded binds ret))) "} "))
+                   (str (apply str (keep (fn [p]
+                                           (when-let [t (bound-ts-type env p)]
+                                             (str "@param {" t "} " (munge p) " ")))
+                                     params))
+                        (when tag
+                          (str "@return {" (ts-type env tag) "} "))))]
          (when (seq doc) (str "/** " doc "*/ "))))))
 
 (defn- ts-arity-tag
@@ -933,12 +1051,28 @@
 
 (defn- ts-call-type
   "For :ts-check, the TypeScript type of a call of var info with args args
-  when the arity called has a ^[...] return type tag."
+  when the arity called has a ^[...] return type tag, of a generic
+  signature's as of its bounds (for calls not cast to the signature)."
   [env info args]
   #?(:clj
      (when (:ts-check (:options @env/*compiler*))
        (when-let [tag (ts-arity-tag (:cljf.esm/ts-returns info) info (count args))]
-         (ts-var-type env info tag)))))
+         (ts-var-type env info (if-let [[binds _ ret] (ts-signature tag)]
+                                 (ts-form-tag (ts-bounded binds ret))
+                                 tag))))))
+
+(defn- ts-call-signature
+  "For :ts-check, the generic function type of a call of var info with args
+  args when the arity called has a generic signature ([for ...]): the callee
+  is cast to it, so that TypeScript infers its type params from the
+  arguments, checks them and gives the result its type. Not a variadic
+  arity's, whose calls pass a varying number of arguments."
+  [env info args]
+  #?(:clj
+     (when (:ts-check (:options @env/*compiler*))
+       (when-let [tag (get (:cljf.esm/ts-returns info) (count args))]
+         (when (ts-signature tag)
+           (ts-var-type env info tag))))))
 
 (defn- ts-checked-args
   "For :ts-check, args of a call of var info, each of a param the arity
@@ -994,7 +1128,7 @@
 
 (defn- ts-fn-tag?
   "Whether a local's :ts-check tag, at line of the namespace compiled, is a
-  function's, [fn ...], or names a cljf.ext/defalias of one: of a namespace
+  function's, [fn ...] or [for ...], or names a cljf.ext/defalias of one: of a namespace
   required, or of the namespace above line (its emitting lags behind
   analyzing the defaliases after it)."
   [line tag]
@@ -1008,7 +1142,7 @@
           n   (when sym (symbol (name sym)))
           own (get-in @env/*compiler* [::ana/namespaces ans])]
       (cond
-        (and (vector? tag) (= 'fn (first tag))) true
+        (and (vector? tag) ('#{fn for} (first tag))) true
         (and ans (not (seen [ans n]))
              (contains? (:cljf.esm/ts-aliases own) n)
              (or (not= ans ana/*cljs-ns*)
@@ -2267,7 +2401,11 @@
         ;; :ts-check's cast of a call to its arity's ^[...] return type tag
         ;; (not of not's and count's inlined operators, whose type it is:
         ;; a cast of !(x == null) wouldn't narrow x)
-        ts-ret (when (and (= :var (:op (:fn expr))) (not opt-not?) (not opt-count?))
+        ;; or of the callee to its arity's generic signature, when it's called
+        ;; directly
+        ts-sig (when (and (= :var (:op (:fn expr))) fn? (not variadic-invoke))
+                 (ts-call-signature env info args))
+        ts-ret (when (and (= :var (:op (:fn expr))) (not opt-not?) (not opt-count?) (not ts-sig))
                  (ts-call-type env info args))
         ;; and checks of its arguments against its params' (in the calls of
         ;; fns, whatever their arguments)
@@ -2364,7 +2502,7 @@
                (comma-sep (drop mfa args)) "], 0))"))
 
        (or fn? js? goog? ts-fn?)
-       (emits f "(" (comma-sep targs)  ")")
+       (emits (if ts-sig #(emits "(/** @type {" ts-sig "} */ (" f "))") f) "(" (comma-sep targs)  ")")
 
        ts-js-value?
        (emits f ".call(" (comma-sep (cons "/* cljf-ts-call */ null" targs)) ")")
