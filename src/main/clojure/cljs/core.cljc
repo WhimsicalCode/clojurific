@@ -837,7 +837,7 @@
                    ret)
              
              ret (if excess
-                   (conj ret excess `(merge (not-empty (apply dissoc ~gmap ~sel)) (some-vals ~(:subexcess retsel))))
+                   (conj ret excess `(--destructure-excess ~gmap ~sel (some-vals ~(:subexcess retsel))))
                    ret)
 
              ret (if missing

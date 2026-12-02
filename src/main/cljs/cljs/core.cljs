@@ -2058,18 +2058,29 @@ reduces them without incurring seq initialization"
           (recur (dec n) (rest xs))
           xs))))
 
+(defn- js-object-property
+  "The property of a plain JavaScript object keyword k names (its
+  namespace/name, :x/y \"x/y\"), or string k; nil for anything else."
+  [k]
+  (cond (keyword? k) (.-fqn k)
+        (string? k) k
+        :else nil))
+
+(defn- ^boolean plain-js-object?
+  "True for a JavaScript object whose prototype is Object.prototype or null:
+  #js {}, JSON.parse's, React's props."
+  [o]
+  (let [proto (js/Object.getPrototypeOf o)]
+    (or (identical? proto (.-prototype js/Object)) (nil? proto))))
+
 (defn- js-object-lookup
   "In ES module output (see get), the own property of plain JavaScript object
-  o (its prototype Object.prototype or null: #js {}, JSON.parse's, React's
-  props) named by keyword k (its namespace/name, :x/y \"x/y\") or string k;
-  not-found for anything else."
+  o named by keyword k or string k (see js-object-property); not-found for
+  anything else."
   [o k not-found]
-  (let [p (cond (keyword? k) (.-fqn k)
-                (string? k) k
-                :else nil)]
+  (let [p (js-object-property k)]
     (if (and (some? p)
-             (let [proto (js/Object.getPrototypeOf o)]
-               (or (identical? proto (.-prototype js/Object)) (nil? proto)))
+             (plain-js-object? o)
              ^boolean (.call (.. js/Object -prototype -hasOwnProperty) o p))
       (unchecked-get o p)
       not-found)))
@@ -9445,6 +9456,32 @@ reduces them without incurring seq initialization"
           merge2 (fn [m1 m2]
                    (reduce merge-entry (or m1 {}) (seq m2)))]
       (reduce merge2 maps))))
+
+(defn --destructure-excess
+  "Map destructuring's :excess: m without keys ks, with the nested maps'
+  excesses sub (non-nil, by key) assoc'ed, or nil when that leaves nothing. A
+  plain JavaScript object's is a new plain object of its other own enumerable
+  properties, symbol-keyed ones too, as JavaScript's object rest ({a, ...rest})
+  is, keys naming properties as get reads them."
+  [m ks sub]
+  (if (and (some? m) (plain-js-object? m))
+    (let [ret #js {}
+          ;; defined rather than assigned, so an own __proto__ is copied rather than setting ret's prototype
+          copy! (fn [p v]
+                  (js/Object.defineProperty ret p #js {:value v :writable true :enumerable true :configurable true}))
+          skip (js/Set. (to-array (keep js-object-property ks)))
+          ps (js/Reflect.ownKeys m)]
+      (dotimes [i (alength ps)]
+        (let [p (aget ps i)]
+          (when (and (not ^boolean (.has skip p))
+                     ^boolean (.call (.. js/Object -prototype -propertyIsEnumerable) m p))
+            (copy! p (unchecked-get m p)))))
+      (reduce-kv (fn [_ k v]
+                   (when-some [p (js-object-property k)]
+                     (copy! p v)))
+                 nil sub)
+      (when (pos? (alength (js/Reflect.ownKeys ret))) ret))
+    (merge (not-empty (apply dissoc m ks)) sub)))
 
 (defn select-keys
   "Returns a map containing only those entries in map whose key is in keys"

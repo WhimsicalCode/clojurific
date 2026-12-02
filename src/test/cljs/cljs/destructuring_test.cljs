@@ -451,6 +451,28 @@
             (is (some-vals ex-some))
             (is (not (some-vals ex-none)))))))
 
+    (testing ":excess of a plain JavaScript object is a plain object of its other properties"
+      (let [{:keys [a ui/variant] :strs [c] :excess ex} #js {"a" 1 "b" 2 "c" 3 "ui/variant" 4 "d" nil}
+            {:keys [a b] :excess ex-none} #js {"a" 1 "b" 2}
+            {{:keys [x] :excess ex-in} :n :excess ex-out} #js {"n" #js {"x" 1 "y" 2} "o" 3}
+            {:keys [a] :excess ex-null} (doto (js/Object.create nil) (unchecked-set "a" 1) (unchecked-set "z" 26))]
+        (is (= [1 4 3] [a variant c]))
+        (is (= {"b" 2 "d" nil} (js->clj ex)))
+        (is (identical? (.getPrototypeOf js/Object ex) (.-prototype js/Object)))
+        (is (nil? ex-none))
+        (is (= 1 x))
+        (is (= {"y" 2} (js->clj ex-in)))
+        (is (= {"o" 3 "n" {"y" 2}} (js->clj ex-out)))
+        (is (= {"z" 26} (js->clj ex-null))))
+      (let [sym (js/Symbol "s")
+            {:keys [a] :excess ex-sym} (doto #js {"a" 1} (unchecked-set sym 2))
+            {:keys [kept] :excess ex-proto} (js/JSON.parse "{\"__proto__\": {\"polluted\": true}, \"kept\": 1, \"other\": 2}")]
+        (is (= 2 (unchecked-get ex-sym sym)))
+        (is (identical? (.getPrototypeOf js/Object ex-proto) (.-prototype js/Object)))
+        (is (= #{"__proto__" "other"} (set (js/Object.keys ex-proto))))
+        (is (true? (.. ex-proto -__proto__ -polluted)) "the own __proto__ property is copied as data")
+        (is (nil? (.-polluted ex-proto)))))
+
     (testing ":excess retains nil values"
       (let [{:keys [a] :excess ex-nil1} (assoc (select-keys sample-map [:a :b :c]) :b nil)
             {{:keys [aa] :excess ex-nil2} :c} (assoc-in sample-map [:c :bb] nil)]

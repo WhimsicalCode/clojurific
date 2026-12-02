@@ -560,6 +560,13 @@ Keywords, `get`, `get-in`, `contains?`, `find`, `select-keys` and map destructur
   (get-in user [:address :city]))
 ```
 
+Map destructuring's `:excess` of such an object is a new plain object of its other own properties, as JavaScript's object rest (`const {a, ...rest} = o`) is, or `nil` when there are none. A React component passes on the props it doesn't use:
+
+```clojure
+(defn Submit [{:keys [label busy?] :excess attrs}]
+  #x [:button {:& attrs :type "submit" :disabled busy?} label])
+```
+
 Other objects (class instances) aren't read, nor inherited properties (`(:toString #js {})` is `nil`). Writes (`assoc`, `update`) and `keys`, `vals` and `seq` don't take JavaScript objects. ClojureScript reads none, see [Known gaps](#known-gaps).
 
 ### Classes
