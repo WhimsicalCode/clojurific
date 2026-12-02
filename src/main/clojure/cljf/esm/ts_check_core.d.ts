@@ -260,6 +260,28 @@ export declare class MultiFn extends CljsValue {
   static [k: string]: any;
 }
 
+type IsAny<T> = 0 extends (1 & T) ? true : false;
+type KwFqn<T> = T extends Keyword<infer F> ? F : never;
+// whether T may be nil: without strictNullChecks ([null] extends [true]),
+// which drops null from unions, that's unknown, taken as not
+type MayBeNil<T> = [null] extends [true] ? false : [Extract<T, null | undefined>] extends [never] ? false : true;
+// of = of A and B: unknown, unless they're both keyword types of literal fqns
+// (unions of them, nil aside) none of which they have in common, which are
+// never equal, but when both may be nil
+type CljfEq<A, B> =
+  IsAny<A> extends true ? unknown : IsAny<B> extends true ? unknown :
+  [MayBeNil<A>, MayBeNil<B>] extends [true, true] ? unknown :
+  [NonNullable<A>] extends [never] ? unknown : [NonNullable<B>] extends [never] ? unknown :
+  [NonNullable<A>] extends [Keyword<any>] ? [NonNullable<B>] extends [Keyword<any>] ?
+    (string extends KwFqn<NonNullable<A>> ? unknown : string extends KwFqn<NonNullable<B>> ? unknown :
+     [Extract<KwFqn<NonNullable<A>>, KwFqn<NonNullable<B>>>] extends [never] ? { __cljfNeverEqual: [A, B] } : unknown)
+  : unknown : unknown;
+// = and not=, whose 2-arity fails for keywords that are never equal
+type EqFn = ((...args: any[]) => boolean) & {
+  cljs$core$IFn$_invoke$arity$2<A, B>(a: A, b: B & CljfEq<A, B>): boolean;
+  [k: string]: any;
+};
+
 // what seq functions return (nil for an empty one, which TypeScript doesn't
 // check here) and what collection functions return given a collection
 type Seq = CljsColl;
@@ -323,8 +345,8 @@ export type Core = {
   // the test of if, when and when-let; of a local's, cast to CljfTruthy
   truth_: CljsFn<boolean> & CljfTruthy & CljfTruthyLoop;
   not: CljsFn<boolean>;
-  _EQ_: CljsFn<boolean>;
-  not_EQ_: CljsFn<boolean>;
+  _EQ_: EqFn;
+  not_EQ_: EqFn;
   identical_QMARK_: CljsFn<boolean>;
   boolean: CljsFn<boolean>;
   contains_QMARK_: CljsFn<boolean>;

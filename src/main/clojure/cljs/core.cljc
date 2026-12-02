@@ -2995,6 +2995,78 @@
         (first valid-keys)
         (map #(core/str ", " %) (rest valid-keys))))))
 
+#?(:clj
+   (core/defn- ts-dispatch-tag
+     "For :ts-check, the ^[...] return type tag of multimethod dispatch fn
+     dispatch-fn with the namespace its names resolve in, [ns tag]: a var's
+     whose arities have one tag, a fn's whose params vector has one, or a
+     fn's whose body is a call of such a var (not of its own name or
+     params). A generic signature's ([for ...]) is its return type as of its
+     bounds, unless that's a [ts ...] type, which may name the type params.
+     nil for any other."
+     [env dispatch-fn]
+     (core/let [ret     (core/fn [tag]
+                          (core/if-let [[binds _ r] (@#'comp/ts-signature tag)]
+                            (core/let [r (@#'comp/ts-bounded binds r)]
+                              (core/when-not (core/some #(core/and (core/vector? %) (core/= 'ts (core/first %)))
+                                               (tree-seq core/coll? core/seq r))
+                                (@#'comp/ts-form-tag r)))
+                            tag))
+                var-tag (core/fn [sym]
+                          (core/when (core/and (core/symbol? sym) (core/not (core/contains? (:locals env) sym)))
+                            (core/let [info (try (ana/resolve-var env sym nil) (catch Exception _ nil))
+                                       tags (core/set (core/vals (:cljf.esm/ts-returns info)))]
+                              (core/when-let [tag (core/when (core/= 1 (core/count tags)) (core/some-> (core/first tags) ret))]
+                                [(:ns info) tag]))))]
+       (core/cond
+         (core/symbol? dispatch-fn) (var-tag dispatch-fn)
+
+         (core/and (core/seq? dispatch-fn) ('#{fn fn* cljs.core/fn} (core/first dispatch-fn)))
+         (core/let [decl  (core/rest dispatch-fn)
+                    fname (core/when (core/symbol? (core/first decl)) (core/first decl))
+                    [params & body] (if fname (core/rest decl) decl)
+                    ;; the fn's name and the symbols its params bind
+                    bound (core/conj (core/set (core/filter core/symbol? (tree-seq core/coll? core/seq params))) fname)]
+           (core/when (core/vector? params)
+             (core/if-let [tag (:param-tags (core/meta params))]
+               (core/some->> (ret tag) (core/vector (core/-> env :ns :name)))
+               (core/when (core/and (core/= 1 (core/count body)) (core/seq? (core/first body))
+                                    (core/not (bound (core/ffirst body))))
+                 (var-tag (core/ffirst body))))))))))
+
+#?(:clj
+   (core/defn- ts-record-dispatch!
+     "For :ts-check, records multimethod mm-name's dispatch values' type tag
+     in its namespace (:cljf.esm/ts-dispatch): its dispatch fn's return type
+     (ts-dispatch-tag) or its default, against which defmethod checks theirs.
+     Not of one with a :hierarchy, whose dispatch values may be its parents,
+     nor of one whose default isn't a keyword or nil."
+     [env mm-name dispatch-fn options default]
+     (core/when (:ts-check (:options @env/*compiler*))
+       (core/let [n   (core/symbol (core/name mm-name))
+                  tag (core/when (core/and (core/not (core/contains? options :hierarchy))
+                                           (core/or (core/keyword? default) (core/nil? default)))
+                        (ts-dispatch-tag env dispatch-fn))]
+         (swap! env/*compiler* update-in [::ana/namespaces (core/-> env :ns :name) :cljf.esm/ts-dispatch]
+           (core/fn [m] (if tag (core/assoc m n (core/conj tag default)) (core/dissoc m n))))))))
+
+#?(:clj
+   (core/defn- ts-dispatch-val
+     "For :ts-check, defmethod's dispatch value dispatch-val checked against
+     multimethod multifn's dispatch values' type (ts-record-dispatch!):
+     TypeScript reports a keyword it can't return, a misspelled one, when
+     its tag is a union of keywords (a cljf.ext/defunion's)."
+     [env multifn dispatch-val]
+     (core/or
+       (core/when (core/and (:ts-check (:options @env/*compiler*)) (core/symbol? multifn))
+         (core/let [info (try (ana/resolve-var env multifn nil) (catch Exception _ nil))
+                    [ns tag default] (core/when (:name info)
+                                       (core/get-in @env/*compiler* [::ana/namespaces (:ns info) :cljf.esm/ts-dispatch
+                                                                     (core/symbol (core/name (:name info)))]))]
+           (core/when-let [t (core/when tag (@#'comp/ts-var-type env {:ns ns} ['or tag default]))]
+             (core/list 'js* (core/str "/** @satisfies {" t "} */ (~{})") dispatch-val))))
+       dispatch-val)))
+
 (core/defmacro defmulti
   "Creates a new multimethod with the associated dispatch function.
   The docstring and attribute-map are optional.
@@ -3033,6 +3105,7 @@
     (core/let [options (apply core/hash-map options)
                default (core/get options :default :default)]
       (check-valid-options options :default :hierarchy)
+      #?(:clj (ts-record-dispatch! &env mm-name dispatch-fn options default))
       `(defonce ~(with-meta mm-name m)
          (let [method-table# (atom {})
                prefer-table# (atom {})
@@ -3045,7 +3118,9 @@
 (core/defmacro defmethod
   "Creates and installs a new method of multimethod associated with dispatch-value. "
   [multifn dispatch-val & fn-tail]
-  `(-add-method ~(with-meta multifn {:tag 'cljs.core/MultiFn}) ~dispatch-val (fn ~@fn-tail)))
+  `(-add-method ~(with-meta multifn {:tag 'cljs.core/MultiFn})
+     ~(do #?(:clj (ts-dispatch-val &env multifn dispatch-val) :cljs dispatch-val))
+     (fn ~@fn-tail)))
 
 (core/defmacro time
   "Evaluates expr and prints the time it took. Returns the value of expr."

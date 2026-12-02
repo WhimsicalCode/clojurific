@@ -451,9 +451,11 @@
   and param type tags, which :ts-check casts calls to and checks their
   arguments against, the keywords of vars defined as one, which it types
   them and the vars defined as them by, vars defined as JavaScript values,
-  called directly, and its cljf.ext/defalias types."
+  called directly, its cljf.ext/defalias types and its multimethods'
+  dispatch values' types, which their defmethods are checked against."
   [ns-analysis]
-  (into {:cljf.esm/ts-aliases (:cljf.esm/ts-aliases ns-analysis)}
+  (into {:cljf.esm/ts-aliases  (:cljf.esm/ts-aliases ns-analysis)
+         :cljf.esm/ts-dispatch (:cljf.esm/ts-dispatch ns-analysis)}
     (map (fn [[sym v]]
            [sym (-> (select-keys v [:fn-var :variadic? :max-fixed-arity :dynamic
                                     :protocol-symbol :protocol :cljf.esm/ts-returns :cljf.esm/ts-params
@@ -1567,7 +1569,7 @@
   plugin shows those, they don't pause hot reload; :full for the first
   build's), and it prints the new ones. A
   watch reports them and never fails on them, whatever :warnings."
-  [opts lock inputs-]
+  [opts compiler-env lock inputs-]
   (let [exec      (Executors/newSingleThreadExecutor
                     (reify java.util.concurrent.ThreadFactory
                       (newThread [_ r] (doto (Thread. ^Runnable r "cljf-ts-check") (.setDaemon true)))))
@@ -1578,7 +1580,9 @@
         ^Runnable
         (fn []
           (binding [*out* @stdout
-                    *err* @stderr]
+                    *err* @stderr
+                    ;; for the namespaces' cljf.ext/defunions
+                    env/*compiler* compiler-env]
             (try
               (let [start  (System/nanoTime)
                     all    @inputs-
@@ -1607,6 +1611,7 @@
                                :ms       (long (/ (- (System/nanoTime) start) 1e6))}
                         (nil? nses) (assoc :full true))))))
               (catch Throwable e
+                ((requiring-resolve 'cljf.esm.ts-check/forget-unions!) (:output-dir opts))
                 (binding [*out* *err*]
                   (println (str "WARNING: :ts-check failed: " e)))))))))))
 
@@ -1647,7 +1652,7 @@
         ;; them, the Vite plugin hot updates them once a compile succeeds
         written-     (atom [])
         ;; :ts-check after compiles, see ts-checker
-        ts-check!    (when (:ts-check opts) (ts-checker opts lock inputs-))
+        ts-check!    (when (:ts-check opts) (ts-checker opts compiler-env lock inputs-))
         ;; the warnings of the output files, {path [warning]}: compiled
         ;; events report them as :outstanding, the Vite plugin holds back hot
         ;; reloads while there are any

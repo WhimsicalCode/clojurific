@@ -95,6 +95,41 @@
               `(if (nil? ~v) (throw (js/Error. ~msg)) ~value)
               value))))))
 
+(defn- check-type-name
+  "Throws unless name can name a :ts-check type: a symbol of a TypeScript
+  identifier, not a predefined type's or a reserved word."
+  [macro name]
+  (when-not (and (simple-symbol? name) (re-matches #"[A-Za-z_$][\w$]*" (str name))
+                 ;; TypeScript's own types and reserved words, which a typedef
+                 ;; or a .d.ts type can't be named, and a tag's keyword, uuid and collections
+                 (not ('#{any unknown never void undefined null object string number boolean bigint symbol keyword uuid vector seq set
+                          break case catch class const continue debugger default delete do else enum
+                          export extends false finally for function if implements import in instanceof
+                          interface let new package private protected public return static super switch
+                          this throw true try typeof var while with yield}
+                       name)))
+    (throw (ex-info (str macro ": a name is a symbol of a TypeScript identifier, not a predefined"
+                         " type's or a reserved word, got " (pr-str name))
+                    {:name name}))))
+
+(defn- add-alias!
+  "Defines a defalias of tag in the namespace compiled."
+  [env form name tag]
+  (let [compiler @(requiring-resolve 'cljs.env/*compiler*)]
+    ;; for the tags after it, and the module's footer, which emits the
+    ;; typedefs (cljs.compiler/emit-esm-footer)
+    (swap! compiler update-in [:cljs.analyzer/namespaces @(requiring-resolve 'cljs.analyzer/*cljs-ns*)]
+      #(-> %
+           (assoc-in [:cljf.esm/ts-aliases name] tag)
+           ;; a function's alias makes calls below it direct (cljs.compiler/ts-fn-tag?)
+           (assoc-in [:cljf.esm/ts-alias-lines name] (:line (meta form)))))
+    (when-let [aliases (:ts-aliases @(requiring-resolve 'cljs.compiler/*esm*))]
+      (swap! aliases assoc name
+        {:tag  tag
+         ;; a tag's vector: a map, a name or a keyword is one alone
+         :type (when (:ts-check (:options @compiler))
+                 (@(requiring-resolve 'cljs.compiler/ts-type) env (if (vector? tag) tag [tag])))}))))
+
 (defmacro defalias
   "(defalias Name tag)
 
@@ -110,33 +145,82 @@
   Emits no code: with :ts-check, a JSDoc @typedef TypeScript exports from the
   namespace's module. Clojure loading a .cljc file does nothing with it."
   [name tag]
-  (when-not (and (simple-symbol? name) (re-matches #"[A-Za-z_$][\w$]*" (str name))
-                 ;; TypeScript's own types and reserved words, which a typedef
-                 ;; or a .d.ts type can't be named, and a tag's keyword, uuid and collections
-                 (not ('#{any unknown never void undefined null object string number boolean bigint symbol keyword uuid vector seq set
-                          break case catch class const continue debugger default delete do else enum
-                          export extends false finally for function if implements import in instanceof
-                          interface let new package private protected public return static super switch
-                          this throw true try typeof var while with yield}
-                       name)))
-    (throw (ex-info (str "defalias: a name is a symbol of a TypeScript identifier, not a predefined"
-                         " type's or a reserved word, got " (pr-str name))
-                    {:name name})))
+  (check-type-name 'defalias name)
   ;; ClojureScript's &env has its :ns, Clojure's is the locals: Clojure
   ;; doesn't load the compiler for it
   (when (:ns &env)
-    (let [compiler @(requiring-resolve 'cljs.env/*compiler*)]
-      ;; for the tags after it, and the module's footer, which emits the
-      ;; typedefs (cljs.compiler/emit-esm-footer)
-      (swap! compiler update-in [:cljs.analyzer/namespaces @(requiring-resolve 'cljs.analyzer/*cljs-ns*)]
-        #(-> %
-             (assoc-in [:cljf.esm/ts-aliases name] tag)
-             ;; a function's alias makes calls below it direct (cljs.compiler/ts-fn-tag?)
-             (assoc-in [:cljf.esm/ts-alias-lines name] (:line (meta &form)))))
-      (when-let [aliases (:ts-aliases @(requiring-resolve 'cljs.compiler/*esm*))]
-        (swap! aliases assoc name
-          {:tag  tag
-           ;; a tag's vector: a map, a name or a keyword is one alone
-           :type (when (:ts-check (:options @compiler))
-                   (@(requiring-resolve 'cljs.compiler/ts-type) &env (if (vector? tag) tag [tag])))}))))
+    (add-alias! &env &form name tag))
+  nil)
+
+(defn- union-interface
+  "The global interface whose properties' types are union name's of namespace
+  ns (cljf.esm.ts-check writes them)."
+  [ns name]
+  (str "CljfUnion$" (.replace (str (munge ns)) "." "$") "$" name))
+
+(defmacro defunion
+  "(defunion Name)
+
+  Defines an open union of keywords for :ts-check: a type tag name, as a
+  defalias', whose keywords are those that extend-union adds to it, in this
+  namespace or any other the build compiles. A namespace defines a union
+  that the namespaces requiring it extend, each with its own keywords, as
+  their defmethods extend a multimethod.
+
+    (defunion ObjectType)
+    (defn object-type ^[or nil ObjectType] [object] ...)
+
+  Emits no code: with :ts-check, a JSDoc @typedef TypeScript exports from the
+  namespace's module, of the global interface the check declares the union's
+  keywords on. Clojure loading a .cljc file does nothing with it."
+  [name]
+  (check-type-name 'defunion name)
+  (when (:ns &env)
+    (let [ns (-> &env :ns :name)
+          i  (union-interface ns name)]
+      (swap! @(requiring-resolve 'cljs.env/*compiler*)
+        update-in [:cljs.analyzer/namespaces ns :cljf.esm/ts-unions] (fnil conj #{}) name)
+      (add-alias! &env &form name ['ts (str i "[keyof " i "]")])))
+  nil)
+
+(defmacro extend-union
+  "(extend-union Union & members)
+
+  Adds keywords to a defunion's union: Union is its name, Name in its
+  namespace and alias/Name where it's required, and each member a keyword,
+  a var defined as one (that :ts-check types as its keyword) or another
+  union, whose keywords are this one's too.
+
+    (def ot-link :link)
+    (extend-union b.o.m/ObjectType ot-link)
+
+  Emits no code. Without :ts-check, and in Clojure loading a .cljc file, it
+  does nothing."
+  [union & members]
+  (when (and (:ns &env) (:ts-check (:options @@(requiring-resolve 'cljs.env/*compiler*))))
+    (let [compiler    @(requiring-resolve 'cljs.env/*compiler*)
+          ns          (-> &env :ns :name)
+          ;; [ns name] of a defunion's name, else nil
+          union-of    (fn [sym]
+                        (when (symbol? sym)
+                          (let [uns (if-let [a (namespace sym)]
+                                      ((requiring-resolve 'cljs.analyzer/resolve-ns-alias) &env a nil)
+                                      ns)
+                                n   (symbol (name sym))]
+                            (when (contains? (get-in @compiler [:cljs.analyzer/namespaces uns :cljf.esm/ts-unions]) n)
+                              [uns n]))))
+          bad         #(throw (ex-info (str "extend-union " union ": " %) {:form &form}))
+          target      (or (union-of union) (bad (str (pr-str union) " isn't a defunion's name")))
+          ;; a keyword's fqn, or a union's [ns name]
+          member      (fn [m]
+                        (cond
+                          (keyword? m) (subs (str m) 1)
+                          (symbol? m)
+                          (or (union-of m)
+                              (some-> (:cljf.esm/ts-keyword ((requiring-resolve 'cljs.analyzer/resolve-var) &env m))
+                                      str (subs 1))
+                              (bad (str (pr-str m) " is neither a var defined as a keyword nor a defunion's name")))
+                          :else (bad (str "a member is a keyword, a var or a union, got " (pr-str m)))))]
+      (swap! compiler update-in [:cljs.analyzer/namespaces ns :cljf.esm/ts-union-members target]
+        (fnil into #{}) (map member members))))
   nil)

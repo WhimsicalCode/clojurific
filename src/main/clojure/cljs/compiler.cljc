@@ -3236,10 +3236,13 @@
                                            (= "cljc" ext))
                                        'cljs.core$macros
                                        ns-name)]
-                         ;; its cljf.ext/defaliases are those this compile
-                         ;; defines (each before its uses), not the last's
+                         ;; its cljf.ext/defaliases, defunions and
+                         ;; extend-unions, and its multimethods' dispatch
+                         ;; types, are those this compile defines
+                         ;; (each before its uses), not the last's
                          (swap! env/*compiler* update-in [::ana/namespaces (:name ast)]
-                           dissoc :cljf.esm/ts-aliases :cljf.esm/ts-alias-lines)
+                           dissoc :cljf.esm/ts-aliases :cljf.esm/ts-alias-lines
+                           :cljf.esm/ts-unions :cljf.esm/ts-union-members :cljf.esm/ts-dispatch)
                          (emit ast)
                          (recur (rest forms) ns-name (into deps (:deps ast))))
 

@@ -24,6 +24,7 @@
   diagnostic, then fails the build with their count, and fails a check that
   can't run (no tsc, a tsc failing without diagnostics)."
   (:require [cljs.analyzer :as ana]
+            [cljs.env :as env]
             [cljs.source-map :as sm]
             [cljs.vendor.clojure.data.json :as json]
             [clojure.java.io :as io]
@@ -250,6 +251,50 @@
                                      (if (string/starts-with? n "cst$sym$") "CljsSymbol" "any") ";\n")))))
                     (apply str))))))))
 
+(defn- unions-dts
+  "Declarations of the cljf.ext/defunions of the build's namespaces (of the
+  compiler's namespaces those it holds, not those that left the build): each
+  union's global interface (cljf.ext/union-interface), whose properties are
+  its keywords, keyed by their fqns, so that the union's type, I[keyof I], is
+  the merged interface's. A union's keywords are those extend-union adds in
+  any of them, its member unions' included (cycles too, which TypeScript's
+  types of each other's interfaces would make any)."
+  [namespaces]
+  (let [iface   #(str "CljfUnion$" (string/replace (str (munge %1)) "." "$") "$" %2)
+        unions  (into #{} (for [[ns {:cljf.esm/keys [ts-unions]}] namespaces, n ts-unions] [ns n]))
+        direct  (reduce (fn [m [target ms]] (update m target into ms))
+                  (zipmap unions (repeat #{}))
+                  (for [[_ {:cljf.esm/keys [ts-union-members]}] namespaces
+                        [target ms] ts-union-members
+                        ;; of a union still defined
+                        :when (unions target)]
+                    [target (filter #(or (string? %) (unions %)) ms)]))
+        keywords (fn [u]
+                   (loop [todo [u] seen #{} kws #{}]
+                     (if-let [[x & more] (seq todo)]
+                       (if (seen x)
+                         (recur more seen kws)
+                         (let [ms (direct x)]
+                           (recur (into (vec more) (remove string?) ms) (conj seen x) (into kws (filter string?) ms))))
+                       kws)))]
+    (str "declare global {\n"
+         (apply str
+           (for [[ns n :as u] (sort-by str unions)]
+             (str "  interface " (iface ns n) " {\n"
+                  (apply str
+                    (for [k (sort (keywords u))]
+                      (str "    " (pr-str k) ": CljfKeyword<" (pr-str k) ">;\n")))
+                  "  }\n")))
+         "}\nexport {};\n")))
+
+(defn forget-unions!
+  "Deletes the cljf.ext/defunions' declarations of :ts-check's last check of
+  output directory output-dir, after a check that failed or threw: the next
+  compares the unions with none, checking every namespace against them, as
+  the failed one would have."
+  [output-dir]
+  (io/delete-file (io/file output-dir dir "cljs-unions.d.ts") true))
+
 (defn- find-tsc
   "The tsc of the :ts-check option's :tsc, else of the node_modules nearest
   to the output directory or the working directory."
@@ -327,7 +372,7 @@
   its fn while the outputs are copied, i.e. holding a watch's lock: tsc and
   the mapping run on the copies (and their source maps) after. only, when
   given, checks only those of the namespaces it holds (a watch's
-  recompiled ones)."
+  recompiled ones), unless a cljf.ext/defunion's keywords changed."
   ([inputs dirs opts output-file shims]
    (diagnostics inputs dirs opts output-file shims #(%) nil))
   ([inputs dirs {:keys [output-dir] :as opts} output-file shims hold only]
@@ -346,7 +391,9 @@
         compiled (into shims (map #(canonical (output-file (:ns %) opts))) inputs)
         tsc    (find-tsc opts)]
     (cond
-      (empty? own) nil
+      ;; not (empty? own): a recompile of other namespaces may change a
+      ;; union the source directories' use
+      (empty? sources) nil
 
       (not tsc)
       {:failed ":ts-check needs TypeScript: no node_modules/.bin/tsc near the output directory, set :ts-check {:tsc path}"}
@@ -360,6 +407,13 @@
                       _        (do (io/make-parents core-dts)
                                    (spit core-dts (slurp (io/resource "cljf/esm/ts_check_core.d.ts"))))
                       consts   (doto (io/file root "cljs-constants.d.ts") (->> (constants-dts (io/file output))))
+                      ;; of every namespace compiled, not only the copies'
+                      unions   (io/file root "cljs-unions.d.ts")
+                      text     (unions-dts (some-> env/*compiler* deref ::ana/namespaces (select-keys (map :ns inputs))))
+                      ;; a union whose keywords changed may be used by any
+                      ;; namespace, not only those recompiled
+                      own      (if (and only (not= text (when (.exists unions) (slurp unions)))) sources own)
+                      _        (spit unions text)
                       ;; of the modules the copies import, each read once
                       mtype    (memoize #(module-type (io/file %) (source-js %) compiled))
                       checked (into {}
@@ -392,12 +446,16 @@
                                              "  }\n}\nexport {};\n"))))
                       ;; :strict-null's namespaces, checked by a program of their own
                       strict  (let [ts (:ts-check opts)] (when (map? ts) (:strict-null ts)))
-                      groups  (if (set? strict)
+                      groups  (cond
+                                (empty? checked) []
+
+                                (set? strict)
                                 (let [strict? (strict-null-ns strict)
                                       {s true l false} (group-by #(let [{:keys [ns source-file]} (checked %)] (strict? ns source-file))
                                                          (keys checked))]
                                   (cond-> [] (seq l) (conj [false l]) (seq s) (conj [true s])))
-                                [[(boolean strict) (keys checked)]])]
+
+                                :else [[(boolean strict) (keys checked)]])]
                   [checked
                    (vec
                      (for [[strict? paths] groups]
@@ -419,7 +477,7 @@
                                       ;; with :tsconfig's include, which a tsconfig extending
                                       ;; it keeps unless it sets one: its files are replaced
                                       :files (conj (vec (sort (map #(subs % (inc (count (canonical root)))) paths)))
-                                                    (.getName core-dts) (.getName runtimes))}
+                                                    (.getName core-dts) (.getName runtimes) (.getName unions))}
                                ;; without :strict-null, the :tsconfig's strictNullChecks
                                (some? strict) (assoc-in [:compilerOptions :strictNullChecks] strict?)
                                (and (map? (:ts-check opts)) (:tsconfig (:ts-check opts)))
@@ -458,8 +516,14 @@
                      results)
             src   (memoize #(string/split-lines (slurp (io/file %))))
             maps  (atom {})]
-        (if failed
-          {:failed (str ":ts-check: " tsc " failed:\n" (string/join "\n" failed))}
+        (cond
+          (empty? checked) nil
+
+          failed
+          (do (forget-unions! output-dir)
+              {:failed (str ":ts-check: " tsc " failed:\n" (string/join "\n" failed))})
+
+          :else
           {:checked     (mapv :ns (vals checked))
            :diagnostics
            (vec

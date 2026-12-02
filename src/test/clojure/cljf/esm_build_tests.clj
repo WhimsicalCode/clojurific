@@ -1983,6 +1983,115 @@
         (is (re-find #"CljfJsx" (slurp (io/file out "test" "jsx.js"))))
         (is (not (re-find #"CljfJsx" (slurp (io/file dir "out-plain" "test" "jsx.js")))))))))
 
+(deftest ts-check-unions
+  (if-not test-tsc
+    (println "ts-check-unions skipped: no TypeScript (set CLJF_TEST_NODE_MODULES)")
+    (let [dir      (temp-dir)
+          src      (doto (io/file dir "src") .mkdirs)
+          lib      "(ns test.un-lib (:require [cljf.ext :refer [defunion extend-union]]))
+                    (defunion Kind)
+                    (def k-a :a)
+                    (extend-union Kind k-a :b)
+                    (defn kind ^[or nil Kind] [x] (:kind x))
+                    (defmulti handle kind)
+                    (defmethod handle :a [_] 1)
+                    (defmethod handle :default [_] 0)
+                    (defmulti handle2 (fn [x _] (kind x)))
+                    (defmulti loose kind :hierarchy (atom (make-hierarchy)))
+                    (defmulti untyped :kind)
+                    (defunion Sub) (extend-union Sub :s) (extend-union Kind Sub)
+                    (defunion C1) (defunion C2) (extend-union C1 :c1 C2) (extend-union C2 :c2 C1)
+                    (defn gkind ^[for [X any] [fn [X] [or nil Kind]]] [x] (:kind x))
+                    (defmulti generic gkind)
+                    (defmulti shadowed (fn [kind] (kind)))"
+          ext      (fn [extend?]
+                     (str "(ns test.un-ext (:require [test.un-lib :as lib]))\n"
+                          (if extend? "(extend-union lib/Kind :c)" "") "\n"
+                          "(defmethod lib/handle :c [_] 3)"))
+          uses     "(ns test.un (:require [test.un-lib :as lib] [test.un-ext]))
+                    (defmethod lib/handle :d [_] 4)
+                    (defmethod lib/handle2 :b [_ _] 2)
+                    (defmethod lib/handle2 :e [_ _] 2)
+                    (defmethod lib/loose :anything [_] 5) (defmethod lib/untyped :anything [_] 5)
+                    (defn eq [x] [(= :c (lib/kind x)) (= :z (lib/kind x)) (not= lib/k-a (lib/kind x)) (= :z (:other x))])
+                    (defn cs [x] (case (lib/kind x) :a 1 :c 2 :zz 3 0))
+                    (defn h [^[lib/Kind] k] k) (h :b) (h :c) (h :q)
+                    (defmethod lib/generic :a [_] 1) (defmethod lib/generic :q [_] 1)
+                    (defmethod lib/shadowed :anything [_] 1)
+                    (h :s) (defn c [^[lib/C1] x] x) (c :c2) (c :bogus)
+                    (defn ka ^[or :a nil] [x] (when x :a)) (defn kb ^[or :b nil] [x] (when x :b))
+                    (defn ne [x] [(= (ka x) (kb x)) (= :a (kb x))])"
+          warnings (atom [])
+          ms       (- (System/currentTimeMillis) 60000)
+          ;; test.un-ext's source modified at ext-ms, the others' at ms: only
+          ;; it is recompiled once it changes
+          build    (fn [extend? ext-ms out]
+                     (reset! warnings [])
+                     (binding [esm/*generated-sources* (into {} [(write-source! src 'test.un uses ms)
+                                                                 (write-source! src 'test.un-lib lib ms)
+                                                                 (write-source! src 'test.un-ext (ext extend?) ext-ms)])
+                               ana/*cljs-warning-handlers* [(fn [type env extra]
+                                                              (when (= :ts-check type)
+                                                                (swap! warnings conj [(.getName (io/file (str ana/*cljs-file*))) (:line env) (:message extra)])))]]
+                       (esm/build {:main 'test.un :output-dir (str (io/file dir out)) :watch-dirs [(str src)]
+                                   :ts-check {:tsc test-tsc}}))
+                     (mapv (fn [[file line message]] [file line (re-find #"TS\d+" message)]) (sort @warnings)))]
+      (testing "a cljf.ext/defunion's keywords are those extend-union adds in any namespace (a keyword, a var
+                defined as one or another union's, cycles too): a defmethod's dispatch value is checked against its
+                multimethod's dispatch fn's return type (of a var, a generic one's as of its bounds, or of a fn
+                calling one, not its own param), unless it has a :hierarchy; = and not= of keywords never equal
+                (without :strict-null, those that may both be nil too), case's branches and tagged params are
+                checked against it"
+        (is (= [["test_un.cljs" 2 "TS1360"] ["test_un.cljs" 4 "TS1360"] ["test_un.cljs" 6 "TS2345"]
+                ["test_un.cljs" 7 "TS2678"] ["test_un.cljs" 8 "TS1360"] ["test_un.cljs" 9 "TS1360"]
+                ["test_un.cljs" 11 "TS1360"] ["test_un.cljs" 13 "TS2345"] ["test_un.cljs" 13 "TS2345"]]
+               (build true ms "out"))
+            (pr-str @warnings)))
+      (testing "the .d.ts exports the union, as any"
+        (is (string/includes? (slurp (io/file dir "out" "test" "un_lib.d.ts")) "export type Kind = any;\n")))
+      (testing "a namespace no longer extending a union rechecks the others' uses of its keywords"
+        (is (= [["test_un-ext.cljs" 3 "TS1360"] ["test_un.cljs" 2 "TS1360"] ["test_un.cljs" 4 "TS1360"]
+                ["test_un.cljs" 6 "TS2345"] ["test_un.cljs" 6 "TS2345"] ["test_un.cljs" 7 "TS2678"]
+                ["test_un.cljs" 7 "TS2678"] ["test_un.cljs" 8 "TS1360"] ["test_un.cljs" 8 "TS1360"]
+                ["test_un.cljs" 9 "TS1360"] ["test_un.cljs" 11 "TS1360"] ["test_un.cljs" 13 "TS2345"]
+                ["test_un.cljs" 13 "TS2345"]]
+               (build false (System/currentTimeMillis) "out"))
+            (pr-str @warnings)))
+      (testing "with :strict-null, = of keyword types that may both be nil isn't reported"
+        (reset! warnings [])
+        (binding [esm/*generated-sources* (into {} [(write-source! src 'test.un uses ms)
+                                                    (write-source! src 'test.un-lib lib ms)
+                                                    (write-source! src 'test.un-ext (ext true) ms)])
+                  ana/*cljs-warning-handlers* [(fn [type env extra]
+                                                 (when (= :ts-check type)
+                                                   (swap! warnings conj [(.getName (io/file (str ana/*cljs-file*))) (:line env) (:message extra)])))]]
+          (esm/build {:main 'test.un :output-dir (str (io/file dir "out-strict")) :watch-dirs [(str src)]
+                      :ts-check {:tsc test-tsc :strict-null true}}))
+        (is (= [["test_un.cljs" 13 "TS2345"]]
+               (keep (fn [[file line message]] (when (= 13 line) [file line (re-find #"TS\d+" message)])) @warnings))
+            (pr-str @warnings)))
+      (testing "extending a name that isn't a union's, or with a var that isn't a keyword's, fails the compile"
+        (doseq [[form msg] [["(extend-union Nope :a)" "extend-union Nope: Nope isn't a defunion's name"]
+                            ["(def n 1) (extend-union lib/Kind n)"
+                             "extend-union lib/Kind: n is neither a var defined as a keyword nor a defunion's name"]]]
+          (is (= msg
+                 (try (binding [esm/*generated-sources* (into {} [(write-source! src 'test.un-lib lib ms)
+                                                                  (write-source! src 'test.un
+                                                                    (str "(ns test.un (:require [test.un-lib :as lib]))\n" form)
+                                                                    (+ (System/currentTimeMillis) 1000))])]
+                        (esm/build {:main 'test.un :output-dir (str (io/file dir "out-bad")) :watch-dirs [(str src)]
+                                    :ts-check {:tsc test-tsc}}))
+                      nil
+                      (catch Exception e
+                        (some #(re-find #"extend-union [^\n]*name" (str (ex-message %)))
+                              (take-while some? (iterate ex-cause e)))))))))
+      (testing "without :ts-check, defmethod's dispatch values aren't cast"
+        (binding [esm/*generated-sources* (into {} [(write-source! src 'test.un uses ms)
+                                                    (write-source! src 'test.un-lib lib ms)
+                                                    (write-source! src 'test.un-ext (ext true) ms)])]
+          (esm/build {:main 'test.un :output-dir (str (io/file dir "out-plain")) :watch-dirs [(str src)]}))
+        (is (not (string/includes? (slurp (io/file dir "out-plain" "test" "un.js")) "@satisfies")))))))
+
 (deftest ts-check-watch
   (if-not test-tsc
     (println "ts-check-watch skipped: no TypeScript (set CLJF_TEST_NODE_MODULES)")
@@ -2043,6 +2152,25 @@
                   (is (= 1 (:checked checked)))
                   (is (= [[2 "TS2345"] [2 "TS2551"]] (lines checked)))
                   (is (= [[2 "TS2345"]] (checked-lines checked)))))
+              (testing "a recompile changing a cljf.ext/defunion's keywords checks every namespace, which may use
+                        them, not only those it wrote"
+                (let [a-src #(str "(ns w.a (:require [cljf.ext :refer [defalias defunion extend-union]]))\n"
+                                  "(defn f [] (.querySelector js/document \"a\"))\n" alias "(defunion U)\n" %)
+                      b     (io/file src "b.cljs")]
+                  (reset! events [])
+                  (spit a (a-src "(extend-union U :u)\n"))
+                  (.setLastModified a (+ now 3500))
+                  (is (= [[2 "TS2345"]] (lines (wait #(= "ts-check" (:type %))))))
+                  (reset! events [])
+                  (spit b (str b-src "(defn h [^[a/U] u] u)\n(h :u)\n"))
+                  (.setLastModified b (+ now 3600))
+                  (is (= [[2 "TS2345"]] (lines (wait #(= "ts-check" (:type %))))))
+                  (reset! events [])
+                  (spit a (a-src ""))
+                  (.setLastModified a (+ now 3700))
+                  (let [checked (wait #(= "ts-check" (:type %)))]
+                    (is (= 2 (:checked checked)))
+                    (is (= [[2 "TS2345"] [4 "TS1360"]] (lines checked))))))
               (reset! events [])
               (let [b (io/file src "b.cljs")]
                 (spit b "(ns w.b)\n(defn g [] (.setAttribute (.createElement js/document \"a\") \"role\" \"b\"))\n")
