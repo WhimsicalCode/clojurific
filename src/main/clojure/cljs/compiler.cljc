@@ -20,7 +20,6 @@
                     [clojure.java.io :as io]
                     [clojure.set :as set]
                     [clojure.string :as string]
-                    [clojure.walk :as walk]
                     [cljs.vendor.clojure.tools.reader :as reader])
      :cljs (:require [cljs.analyzer :as ana]
                      [cljs.analyzer.impl :as ana.impl]
@@ -29,7 +28,6 @@
                      [cljs.tools.reader :as reader]
                      [clojure.set :as set]
                      [clojure.string :as string]
-                     [clojure.walk :as walk]
                      [goog.string :as gstring]))
   #?(:clj (:import [cljs.tagged_literals JSValue]
                    java.lang.StringBuilder
@@ -1057,9 +1055,13 @@
   #?(:clj
      (when (:ts-check (:options @env/*compiler*))
        (when-let [tag (ts-arity-tag (:cljf.esm/ts-returns info) info (count args))]
-         (ts-var-type env info (if-let [[binds _ ret] (ts-signature tag)]
-                                 (ts-form-tag (ts-bounded binds ret))
-                                 tag))))))
+         (if-let [[binds _ ret] (ts-signature tag)]
+           ;; not of a [ts ...] type, which may name the type params, which
+           ;; aren't declared here
+           (let [ret (ts-bounded binds ret)]
+             (when-not (some #(and (vector? %) (= 'ts (first %))) (tree-seq coll? seq ret))
+               (ts-var-type env info (ts-form-tag ret))))
+           (ts-var-type env info tag))))))
 
 (defn- ts-call-signature
   "For :ts-check, the generic function type of a call of var info with args

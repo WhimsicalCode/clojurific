@@ -1414,7 +1414,8 @@
                      (defn ^:dynamic dyn ^[for [R [or Pt nil]] [fn [R] [if-nil R nil number]]] [r] (when r (:x r)))
                      (defn v ^[for [T number] [fn [T [seq any]] T]] [a & more] (.toUpperCase a))
                      (defn bare ^[for [T any] [fn [vector T] T]] [v a] a)
-                     (defn nest ^[for [T [or string number]] [fn [[for [T string] [fn [T] T]] T] T]] [f x] x)"
+                     (defn nest ^[for [T [or string number]] [fn [[for [T string] [fn [T] T]] T] T]] [f x] x)
+                     (defn ^:dynamic dynarr ^[for [T any] [fn [T] [ts \"Array<T>\"]]] [x] #js [x])"
               uses  "(ns test.gen-use (:require [test.gen :as g]))
                      (defn f [^[{:x number}] p ^[or {:x number} nil] q ^[ts \"unknown\"] u ^[for [T any] [fn [T] T]] id]
                        [(.toFixed (g/center p))
@@ -1427,7 +1428,7 @@
                         (.toUpperCase (id 1))
                         (.toFixed (g/dyn q))
                         (case (g/kind \"a\") :present 1 :empty 0)
-                        [(.toUpperCase (g/v 1)) (.toUpperCase (g/v 1 2 3))]])"
+                        [(.toUpperCase (g/v 1)) (.toUpperCase (g/v 1 2 3)) (g/dynarr 1)]])"
               build (fn [lib uses strict ms]
                       (reset! warnings [])
                       (binding [esm/*generated-sources* (into {} [(write-source! src 'test.gen lib ms)
