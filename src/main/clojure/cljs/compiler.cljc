@@ -796,7 +796,7 @@
   a .d.ts type can't be named, and a tag's operators, keyword, uuid and
   collections."
   '#{any unknown never void undefined null object string number boolean bigint symbol keyword uuid vector seq set
-     or fn ts ? opt js for if-nil
+     or fn ts ? opt js for if-nil tuple
      break case catch class const continue debugger default delete do else enum
      export extends false finally function if implements import in instanceof
      interface let new package private protected public return static super switch
@@ -893,7 +893,7 @@
                      (= 'keyword x) "CljfKeyword<string>"
                      (= 'uuid x) "CljfUUID"
                      ('#{vector seq set} x) "CljfColl<any>"
-                     (symbol? x) (if ('#{or fn ts ? opt js for if-nil} x) (bad x) (tname x))
+                     (symbol? x) (if ('#{or fn ts ? opt js for if-nil tuple} x) (bad x) (tname x))
                      ;; a ClojureScript map's, open (& any: other keys may be
                      ;; looked up) or not
                      (map? x) (case (get x '& ::closed)
@@ -945,6 +945,8 @@
                          ;; only a map type's value
                          opt (bad x)
                          (keyword uuid) (if args (bad x) (ty h))
+                         ;; a vector of its elements' types, by position
+                         tuple (if args (str "CljfTuple<[" (string/join ", " (map ty args)) "]>") (bad x))
                          ;; a collection of its elements' type
                          (vector seq set) (if (= 1 (count args)) (str "CljfColl<" (ty (first args)) ">") (bad x))
                          (cond
@@ -1105,23 +1107,41 @@
              (when (and r (every? some? ps))
                (str "((" (string/join ", " (map-indexed #(str "p" %1 ": " %2) ps)) ") => " r ")"))))))))
 
+(defn- ts-fn-value-args
+  "For :ts-check, args of a call: each of a var of a tagged fn cast to its
+  function type (ts-fn-value-type), so that the callee, a JavaScript
+  function or method too, checks it against its param's type."
+  [env args]
+  #?(:clj
+     (if (:ts-check (:options @env/*compiler*))
+       (map (fn [arg]
+              (if-let [t (ts-fn-value-type env arg)]
+                #(emits "/** @type {" t "} */ (" arg ")")
+                arg))
+            args)
+       args)
+     :cljs args))
+
 (defn- ts-checked-args
-  "For :ts-check, args of a call of var info: each of a var of a tagged fn
-  cast to its function type (ts-fn-value-type), each of a param the arity
-  called has a ^[...] type tag of checked against its type: TypeScript
-  reports an argument that doesn't satisfy it."
+  "For :ts-check, args of a call of var info: its ts-fn-value-args, each of
+  a param the arity called has a ^[...] type tag of checked against its
+  type, and a call of the variadic arity's rest arguments against its rest
+  param's element type (^[seq T]'s T): TypeScript reports an argument that
+  doesn't satisfy it."
   [env info args]
   #?(:clj
      (if (:ts-check (:options @env/*compiler*))
-       (let [tags (ts-arity-tag (:cljf.esm/ts-params info) info (count args))]
+       (let [params (:cljf.esm/ts-params info)
+             n      (count args)
+             tags   (ts-arity-tag params info n)
+             fixed  (:max-fixed-arity info 0)
+             rest   (when (and (:variadic? info) (not (contains? params n)) (>= n fixed))
+                      (:variadic-rest params))]
          (map-indexed (fn [i arg]
-                        (let [arg (if-let [t (ts-fn-value-type env arg)]
-                                    #(emits "/** @type {" t "} */ (" arg ")")
-                                    arg)]
-                          (if-let [t (some->> (get tags i) (ts-var-type env info))]
-                            #(emits "/** @satisfies {" t "} */ (" arg ")")
-                            arg)))
-                      args))
+                        (if-let [t (some->> (if (and rest (>= i fixed)) rest (get tags i)) (ts-var-type env info))]
+                          #(emits "/** @satisfies {" t "} */ (" arg ")")
+                          arg))
+                      (ts-fn-value-args env args)))
        args)
      :cljs args))
 
@@ -2451,7 +2471,7 @@
                  (ts-call-type env info args))
         ;; and checks of its arguments against its params' (in the calls of
         ;; fns, whatever their arguments)
-        targs  (if (= :var (:op (:fn expr))) (ts-checked-args env info args) args)]
+        targs  (if (= :var (:op (:fn expr))) (ts-checked-args env info args) (ts-fn-value-args env args))]
     (emit-wrap env
       (when ts-ret (emits "/** @type {" ts-ret "} */ ("))
       (cond
@@ -2541,7 +2561,7 @@
         (emits f "(" (comma-sep (take mfa targs))
                (when-not (zero? mfa) ",")
                (cc "cljs.core.prim_seq.cljs$core$IFn$_invoke$arity$2([")
-               (comma-sep (drop mfa args)) "], 0))"))
+               (comma-sep (drop mfa targs)) "], 0))"))
 
        (or fn? js? goog? ts-fn?)
        (emits (if ts-sig #(emits "(/** @type {" ts-sig "} */ (" f "))") f) "(" (comma-sep targs)  ")")
@@ -2565,7 +2585,7 @@
   [{ctor :class :keys [args env]}]
   (emit-wrap env
              (emits "(new " ctor "("
-                    (comma-sep args)
+                    (comma-sep (ts-fn-value-args env args))
                     "))")))
 
 (defmethod emit* :qualified-method
@@ -3150,7 +3170,7 @@
         (emits ref)
         (emits target "." (munge field #{})))
       (emits target "." (munge method #{}) "("
-        (comma-sep args)
+        (comma-sep (ts-fn-value-args env args))
         ")"))))
 
 (defmethod emit* :host-field [ast] (emit-dot ast))

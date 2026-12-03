@@ -2565,10 +2565,20 @@
                         :else `(if-let [p# (~pred ~a ~expr)]
                                  (~c p#)
                                  ~(emit pred expr more)))))
-             gres (gensym "res__")]
-    `(let [~gpred ~pred
+             gres (gensym "res__")
+             ;; a local or a function var's pred (not a dynamic var's, a
+             ;; macro's or a js/ value's, which evaluate once, before expr) is
+             ;; called as itself rather than as a local bound to it, so that
+             ;; (condp = x ...)'s tests are calls of =, which :ts-check checks
+             direct? (core/and (core/symbol? pred) (core/next clauses)
+                               (core/or (core/contains? (:locals &env) pred)
+                                        (core/let [v (try (ana/resolve-var (dissoc &env :locals) pred nil)
+                                                          (catch #?(:clj Exception :cljs :default) _ nil))]
+                                          (core/and (:fn-var v) (core/not (:dynamic v))
+                                                    (core/nil? (ana/get-expander pred &env))))))]
+    `(let [~@(when-not direct? [gpred pred])
            ~gexpr ~expr]
-       ~(emit gpred gexpr clauses))))
+       ~(emit (if direct? pred gpred) gexpr clauses))))
 
 (core/defn- assoc-test [m test expr env]
   (if (contains? m test)
@@ -3523,14 +3533,18 @@
   "The ^[...] type tags of arglists' fixed params (:param-tags of the
   symbols or destructuring forms, nil for an untagged one), by arity or
   :variadic, nil for an arity with none (so that a call of it isn't checked
-  against the variadic's), when one has one, as cljs.analyzer records a fn's,
-  for :ts-check's checks of calls' arguments."
+  against the variadic's), and :variadic-rest, its rest param's element
+  type (ts-rest-tag), when one has one, as cljs.analyzer records a fn's, for
+  :ts-check's checks of calls' arguments."
   [arglists]
   (core/let [params (core/into {}
-                      (core/map (core/fn [sig]
-                                  (core/let [tags (mapv #(:param-tags (core/meta %)) (take-while #(not= '& %) sig))]
-                                    [(if (core/some '#{&} sig) :variadic (core/count sig))
-                                     (core/when (core/some core/some? tags) tags)])))
+                      (core/mapcat (core/fn [sig]
+                                     (core/let [tags (mapv #(:param-tags (core/meta %)) (take-while #(not= '& %) sig))
+                                                rest (ana/ts-rest-tag sig)]
+                                       (core/cond->
+                                         [[(if (core/some '#{&} sig) :variadic (core/count sig))
+                                           (core/when (core/or (core/some core/some? tags) rest) tags)]]
+                                         rest (conj [:variadic-rest rest])))))
                       arglists)]
     (core/when (core/some core/some? (core/vals params)) params)))
 

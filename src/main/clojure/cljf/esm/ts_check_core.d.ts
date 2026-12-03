@@ -69,6 +69,10 @@ declare global {
   // collection is one (its elements are any), a typed one of other
   // elements isn't
   type CljfColl<T> = CljsColl & Elems<T>;
+  // a [tuple A B] tag's: a vector of A or B, whose literals (which keep their
+  // elements' positions) are checked position by position; other vectors,
+  // which don't, are checked as collections of either
+  type CljfTuple<T extends any[]> = CljfColl<T[number]> & { __cljsTuple?: T };
   // a var defined as a set literal of keywords: a set of their types, which
   // a key fails only when it can't be any of (SetMember)
   type CljfSet<T> = LooseSet<T>;
@@ -185,7 +189,8 @@ export declare class PersistentTreeMap extends CljsColl {
 export interface PersistentVector<T = any> extends Elems<T> {}
 export declare class PersistentVector<T = any> extends CljsNotMap {
   constructor(...args: any[]);
-  static EMPTY: PersistentVector;
+  // [], a literal of no elements
+  static EMPTY: PersistentVector & { __cljsTuple?: [] };
   // a literal of more than 32 elements
   static fromArray<T>(a: T[], ...args: any[]): PersistentVector<T>;
   static [k: string]: any;
@@ -360,7 +365,8 @@ export type Core = {
   PersistentHashMap: typeof PersistentHashMap;
   PersistentTreeMap: typeof PersistentTreeMap;
   // a literal: new PersistentVector(null, n, 5, EMPTY_NODE, [x1, ...], null)
-  PersistentVector: { new <T>(meta: any, cnt: number, shift: number, root: any, tail: T[], hash: any): PersistentVector<T> } &
+  // (its elements' positions too, which a [tuple ...] tag compares)
+  PersistentVector: { new <T extends any[]>(meta: any, cnt: number, shift: number, root: any, tail: [...T], hash: any): PersistentVector<T[number]> & { __cljsTuple?: T } } &
     typeof PersistentVector;
   // a literal of constants: new PersistentHashSet(null, new PersistentArrayMap(null, n, [k1, null, ...], null), null),
   // of its keywords (any when one isn't a keyword's literal)

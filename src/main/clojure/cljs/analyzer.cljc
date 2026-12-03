@@ -2069,6 +2069,15 @@ x                          (not (contains? ret :info)))
             (when (some some? tags)
               {:cljf.esm/ts-params {(count params) tags}})))))))
 
+(defn ts-rest-tag
+  "The element type of a params vector's rest param's ^[seq T] tag, T, as a
+  tag ([T]), which each of a call's rest arguments is checked against, nil
+  for none."
+  [sig]
+  (let [tag (some-> (second (drop-while #(not= '& %) sig)) meta :param-tags)]
+    (when (and (vector? tag) (= 'seq (first tag)) (= 2 (count tag)))
+      (let [t (second tag)] (if (vector? t) t [t])))))
+
 (defn- ts-inferred-return
   "For :ts-check, the ^[...] type tag of an inferred tag (infer-tag's) when
   it's of primitives TypeScript knows: string, number and boolean, or a
@@ -2272,11 +2281,14 @@ x                          (not (contains? ret :info)))
             ;; cljs.core/ts-params
             (when-let [params (when fn-var?
                                 (or (let [params (into {}
-                                                   (map (fn [m]
-                                                          (let [tags (mapv #(:param-tags (meta %))
-                                                                       (take-while #(not= '& %) (-> m :form first)))]
-                                                            [(if (:variadic? m) :variadic (:fixed-arity m))
-                                                             (when (some some? tags) tags)])))
+                                                   (mapcat (fn [m]
+                                                             (let [sig  (-> m :form first)
+                                                                   tags (mapv #(:param-tags (meta %))
+                                                                          (take-while #(not= '& %) sig))
+                                                                   rest (when (:variadic? m) (ts-rest-tag sig))]
+                                                               (cond-> [[(if (:variadic? m) :variadic (:fixed-arity m))
+                                                                         (when (or (some some? tags) rest) tags)]]
+                                                                 rest (conj [:variadic-rest rest])))))
                                                    (:methods init-expr))]
                                       (when (some some? (vals params)) params))
                                     (:cljf.esm/ts-params (:top-fn sym-meta))))]

@@ -1458,6 +1458,39 @@
                           (.toUpperCase (first (map id v)))
                           (.toUpperCase (first (mapv id v)))
                           (.nope (first (map id (identity v))))])"))))
+      (testing "a call's rest arguments are checked against its rest param's ^[seq T] tag's T"
+        (is (= [[5 "TS1360"] [6 "TS1360"]] (build "(defn ft? [f & ^[seq [or :a :b]] ts] (some #{f} ts))
+                              (defn two ([x] x) ([x & ^[seq number] ns] (.toFixed (first ns))))
+                              (defn u [] [(ft? 1 :b) (ft? 1) (two \"s\")])
+                              (defn v [] (ft? 1 :a :c))
+                              (defn w [] (two 1 2 \"x\"))"))))
+      (testing "[tuple A B] is a vector of A or B: a vector literal is checked position by position, another vector
+                as a collection of either"
+        (is (= [[6 "TS1360"] [7 "TS1360"] [8 "TS1360"] [9 "TS1360"] [10 "TS1360"]]
+               (build "(defn f [^[tuple :a number] t] t)
+                              (defmulti m (fn ^[tuple [or :a :b] [or :c :d]] [x] [:a :c]))
+                              (defmethod m [:b :d] [_] 1)
+                              (defn g [^[vector any] v] [(f [:a 1]) (f v)])
+                              (defn h [] (f [1 :a]))
+                              (defn i [] (f [:a 1 2]))
+                              (defn j [] (f [:b 1]))
+                              (defmethod m [:c :a] [_] 2)
+                              (defn k [] (f []))"))))
+      (testing "condp of a symbol pred calls it, so (condp = k ...)'s tests are checked as = calls"
+        (is (= [[4 "TS2345"]] (build "(defn f [^[or :a :b] k]
+                                        [(condp = k :b 1 2)
+                                         (condp = k :a 1 :c 2 3)
+                                         (condp contains? k #{:a} 1 2)])"))))
+      (testing "such a var passed to a JavaScript method, constructor or function, or a ^[fn ...] local, is checked
+                against its param's type"
+        (is (= [[6 "TS2345"] [7 "TS2345"] [8 "TS2345"]]
+               (build "(defn on-key [^[KeyboardEvent] e] (.-key e))
+                       (defn half ^[number] [^[number] x] (/ x 2))
+                       (defn h [^[HTMLElement] el ^[fn [[fn [string] any]] any] f]
+                         [(.addEventListener el \"keydown\" on-key)
+                          (.map #js [1 2] on-key)
+                          (f half)
+                          (js/ResizeObserver. on-key)])"))))
       (testing "[for [T bound] [fn [params] ret]] on a params vector is the fn's generic signature: a call infers
                 its type params from the arguments, checks them against their bounds and is of its result, the
                 body is checked as of the bounds, and [if-nil T a b] gives a result that's nil only when the
