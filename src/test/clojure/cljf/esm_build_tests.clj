@@ -1439,9 +1439,14 @@
                           (.toFixed (first (filterv some? sv)))])"))))
       (testing "a var of a single-arity fn with a type tag or an inferred result passed as an argument is of its
                 function type: map's and mapv's results are of its return type, and a ^[fn ...] param checks it;
-                other fns are any"
-        (is (= [[9 "TS2551"] [11 "TS2345"] [12 "TS1360"] [15 "TS2339"] [16 "TS2339"] [17 "TS2339"]]
-               (build "(defn label ^[string] [x] (str x))
+                a multi-arity or variadic fn's whose arities have one return tag is of it; other fns are any"
+        (is (= [[13 "TS2551"] [15 "TS2345"] [16 "TS1360"] [19 "TS2339"] [20 "TS2339"] [21 "TS2339"] [23 "TS2551"]
+                [24 "TS2339"] [26 "TS2551"]]
+               (build "(defn arities (^[string] [x] (str x)) (^[string] [x y] (str y)))
+                       (defn variadic ^[number] [x & ys] 1)
+                       (defn both (^[string] [x] (str x)) (^[string] [x & ys] (str x ys)))
+                       (defn mixed (^[string] [x] \"\") (^[number] [x y] 1))
+                       (defn label ^[string] [x] (str x))
                        (defn kind ^[or :a :b] [x] :a)
                        (defn takes-num [^[number] n] n)
                        (defn many ([x] x) ([x y] y))
@@ -1457,7 +1462,11 @@
                           (.toFixed (first (map pred? v)))
                           (.toUpperCase (first (map id v)))
                           (.toUpperCase (first (mapv id v)))
-                          (.nope (first (map id (identity v))))])"))))
+                          (.nope (first (map id (identity v))))
+                          (.toFixed (first (map arities v)))
+                          (.toUpperCase (first (map variadic v)))
+                          (.nope (first (map mixed v)))
+                          (.toFixed (first (map both v)))])"))))
       (testing "a call's rest arguments are checked against its rest param's ^[seq T] tag's T"
         (is (= [[5 "TS1360"] [6 "TS1360"]] (build "(defn ft? [f & ^[seq [or :a :b]] ts] (some #{f} ts))
                               (defn two ([x] x) ([x & ^[seq number] ns] (.toFixed (first ns))))

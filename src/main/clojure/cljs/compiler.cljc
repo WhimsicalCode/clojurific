@@ -1101,24 +1101,33 @@
   "For :ts-check, the function type of arg, a var passed as a value, when
   it's a single-arity, non-variadic fn with a ^[...] tag (its return's or a
   param's, any for the others) or a generic signature, so that what it's
-  passed to (map, filter, a ^[fn ...] param) knows its result and params.
-  Not a dynamic var's, which binding rebinds, nor cljs.core's, which its
-  .d.ts types."
+  passed to (map, filter, a ^[fn ...] param) knows its result and params,
+  or a multi-arity or variadic fn whose arities all have one return tag,
+  of any arguments. Not a dynamic var's, which
+  binding rebinds, nor cljs.core's, which its .d.ts types."
   [env {:keys [op info]}]
   #?(:clj
-     (when (and (= :var op) (:fn-var info) (not (:dynamic info)) (not (:variadic? info))
-                (not= 'cljs.core (:ns info))
-                (== 1 (count (:method-params info))))
-       (let [n      (count (first (:method-params info)))
-             ret    (get (:cljf.esm/ts-returns info) n)
-             params (get (:cljf.esm/ts-params info) n)]
-         (cond
-           (ts-signature ret) (ts-var-type env info ret)
-           (or ret (some some? params))
-           (let [ps (map #(if % (ts-var-type env info %) "any") (take n (concat params (repeat nil))))
-                 r  (if ret (ts-var-type env info ret) "any")]
-             (when (and r (every? some? ps))
-               (str "((" (string/join ", " (map-indexed #(str "p" %1 ": " %2) ps)) ") => " r ")"))))))))
+     (when (and (= :var op) (:fn-var info) (not (:dynamic info))
+                (not= 'cljs.core (:ns info)))
+       (if (and (not (:variadic? info)) (== 1 (count (:method-params info))))
+         (let [n      (count (first (:method-params info)))
+               ret    (get (:cljf.esm/ts-returns info) n)
+               params (get (:cljf.esm/ts-params info) n)]
+           (cond
+             (ts-signature ret) (ts-var-type env info ret)
+             (or ret (some some? params))
+             (let [ps (map #(if % (ts-var-type env info %) "any") (take n (concat params (repeat nil))))
+                   r  (if ret (ts-var-type env info ret) "any")]
+               (when (and r (every? some? ps))
+                 (str "((" (string/join ", " (map-indexed #(str "p" %1 ": " %2) ps)) ") => " r ")")))))
+         ;; of one result that isn't a generic signature's: ts-returns has
+         ;; an entry of each arity, nil for an untagged one (:method-params
+         ;; leaves out the variadic one)
+         (let [rets (:cljf.esm/ts-returns info)
+               ret  (first (vals rets))]
+           (when (and (some? ret) (apply = (vals rets)) (not (ts-signature ret)))
+             (when-let [r (ts-var-type env info ret)]
+               (str "((...args: any[]) => " r ")"))))))))
 
 (defn- ts-fn-value-args
   "For :ts-check, args of a call: each of a var of a tagged fn cast to its
