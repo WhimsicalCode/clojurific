@@ -1683,6 +1683,17 @@
           (is (= [[6 "TS2345"]] (build code)))
           (is (= [[3 "TS2531"] [6 "TS2345"] [7 "TS2531"]]
                  (build code {:ts-check {:tsc test-tsc :tsconfig (str (io/file ts "tsconfig.json")) :strict-null true}})))))
+      (testing "with :strict-null, assoc and assoc-in of a map that may be nil are of its type or of nil's literal of
+                the keys assoc'ed, which isn't the map's type, but whose other keys are still checked"
+        (let [code "(defalias R {:x number :y number})
+                    (defn f ^[R] [^[? R] r] (assoc r :x 1))
+                    (defn g ^[R] [^[? R] r] (assoc (! r) :x 1))
+                    (defn h ^[{:r [? R]}] [^[{:r [? R]}] m] (assoc-in m [:r :x] 1))
+                    (defn i ^[{:r [? R]}] [^[{:r [? R]}] m] (assoc m :r (assoc (! (:r m)) :x 1)))
+                    (defn j [^[{:r [? R] :s string}] m] (assoc (assoc-in m [:r :x] 1) :s 2))"]
+          (is (= [[7 "TS2345"]] (build code)))
+          (is (= [[3 "TS2322"] [5 "TS2322"] [7 "TS2345"]]
+                 (build code {:ts-check {:tsc test-tsc :tsconfig (str (io/file ts "tsconfig.json")) :strict-null true}})))))
       (testing "a :strict-null set's namespaces are checked for null, not those whose types they import"
         (let [ms      (- (System/currentTimeMillis) 60000)
               sources (into {} [(write-source! src 'test.sn

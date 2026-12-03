@@ -166,14 +166,19 @@ type CheckVal<M, K, V> = IsAny<M> extends true ? unknown
 // map M with key F's value V: a tagged map's type (of a key it may leave
 // out, with that key now required; an open one's with a key it doesn't
 // have, F of V's widened type, which another assoc of F may change), a
-// literal's with F of type V, any other map untyped
+// literal's with F of type V, any other map untyped. A value that isn't of
+// its key's type (an inner map assoc-in creates in nil) makes the key's
+// type its own or the value's, which isn't the tag's, but keeps the tag's
+// other keys checked
 type Assoc1<M, F extends string, V> = M extends CljsMap<any> & { __cljsMap?: infer T }
   ? ([TagOf<M>] extends [never]
     ? (Untyped<T> extends true ? M : PersistentArrayMap<Flat<Omit<Exclude<T, undefined>, F> & { [P in F]: V }>>)
     : F extends keyof TagOf<M>
-      ? ({} extends Pick<TagOf<M>, F>
-        ? Retag<M, Flat<Omit<TagOf<M>, F> & { [P in F]-?: Exclude<TagOf<M>[F], undefined> }>>
-        : M)
+      ? ([V] extends [AssocVal<M, F>]
+        ? ({} extends Pick<TagOf<M>, F>
+          ? Retag<M, Flat<Omit<TagOf<M>, F> & { [P in F]-?: Exclude<TagOf<M>[F], undefined> }>>
+          : M)
+        : Retag<M, Flat<Omit<TagOf<M>, F> & { [P in F]: TagOf<M>[F] | V }>>)
       : Retag<M, Flat<TagOf<M> & { [P in F]: Widen<V> }>>)
   : Coll;
 // a value's type without its literal: nil's any (first: without
@@ -184,12 +189,12 @@ type Widen<V> = IsAny<V> extends true ? any : V extends null | undefined ? any :
 // a tagged map's type, any other map's untyped: of an assoc of keys
 // that aren't keywords' literals (or more than :ts-check follows)
 type Loosen<M> = M extends null | undefined ? CljsMap<any> : M extends CljsMap<any> ? ([TagOf<M>] extends [never] ? CljsMap<any> : M) : Coll;
-// (assoc m k v): a nilable tagged map's is the map's, as though it weren't
-// nil, nil's a literal's
+// (assoc m k v): nil's a literal's of the key, a nilable map's the map's
+// or that
 type Assoc<M, K, V> = IsAny<M> extends true ? Coll
-  : [M] extends [null | undefined] ? Assoc<PersistentArrayMap<{}>, K, V>
-  : K extends Keyword<infer F> ? (string extends F ? Loosen<NonNullable<M>> : Assoc1<NonNullable<M>, F, V>)
-  : Loosen<NonNullable<M>>;
+  : [M] extends [null | undefined] ? AssocTo<PersistentArrayMap<{}>, K, V>
+  : AssocTo<NonNullable<M>, K, V> | (MayBeNil<M> extends true ? AssocTo<PersistentArrayMap<{}>, K, V> : never);
+type AssocTo<M, K, V> = K extends Keyword<infer F> ? (string extends F ? Loosen<M> : Assoc1<M, F, V>) : Loosen<M>;
 // map M without key F: of a tagged map's, F may be left out (as it may be
 // assoc'ed again); a literal's without F; nil's nil
 type Dissoc1<M, F extends string> = M extends null | undefined ? M
