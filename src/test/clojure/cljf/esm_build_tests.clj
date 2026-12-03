@@ -1399,8 +1399,9 @@
                          (f [\"a\"] (rest s) st)
                          [(.nope (first [])) (.nope (first (conj v 1))) (.toUpperCase (first st))])"))))
       (testing "a set literal is a set of its elements, of constants (which aren't all keywords: any) or not,
-                and contains? and calling it fail for its keywords the key never is"
-        (is (= [[4 "TS1360"] [7 "TS1360"] [8 "TS1360"] [9 "TS2345"] [11 "TS2345"]]
+                and contains? and calling it (with a default too) fail for its keywords the key never is, a set of
+                a value of a union of keywords only when the key is never any of them"
+        (is (= [[4 "TS1360"] [7 "TS1360"] [8 "TS1360"] [9 "TS2345"] [11 "TS2345"] [16 "TS2345"] [17 "TS2345"] [19 "TS2345"]]
                (build "(def b :b)
                        (defn f [^[set [or :a :b]] s ^[or :a :c nil] k]
                          [(f #{:a :c} k)
@@ -1413,7 +1414,50 @@
                           (#{b :c} k)
                           (#{:a 1} k)
                           (contains? s :z)
-                          (contains? [:a :b] 0)])"))))
+                          (contains? [:a :b] 0)
+                          (contains? #{k} :a)
+                          (#{k} :d)
+                          (#{b :c} k :none)
+                          (#{:a :c} k :none)
+                          (contains? (when k #{:b}) k)
+                          (contains? (if k #{:a} #{:c}) :a)])"))))
+      (testing "a set as some's, every?'s, not-any?'s, not-every?'s, filter's, remove's or filterv's predicate
+                fails for its keywords the collection's elements never are, a var's only when they're never any"
+        (is (= [[4 "TS2345"] [6 "TS2345"] [7 "TS2345"] [9 "TS2345"] [11 "TS2345"] [14 "TS2551"]]
+               (build "(def ks #{:y :z}) (def shared #{:a :z})
+                       (defn g [^[vector [or :a :b nil]] v ^[vector string] sv]
+                         [(some #{:a :c} v)
+                          (some shared v)
+                          (every? ks v)
+                          (not-any? #{:c} v)
+                          (not-every? #{:b} v)
+                          (filter #{:c} v)
+                          (remove #{:a :b} v)
+                          (filterv #{:c} v)
+                          (some odd? v)
+                          (some #{:c} [1 2])
+                          (.toFixed (first (filterv some? sv)))])"))))
+      (testing "a var of a single-arity fn with a type tag or an inferred result passed as an argument is of its
+                function type: map's and mapv's results are of its return type, and a ^[fn ...] param checks it;
+                other fns are any"
+        (is (= [[9 "TS2551"] [11 "TS2345"] [12 "TS1360"] [15 "TS2339"] [16 "TS2339"] [17 "TS2339"]]
+               (build "(defn label ^[string] [x] (str x))
+                       (defn kind ^[or :a :b] [x] :a)
+                       (defn takes-num [^[number] n] n)
+                       (defn many ([x] x) ([x y] y))
+                       (defn pred? [x] (boolean x))
+                       (defn id ^[for [T any] [fn [T] T]] [x] x)
+                       (defn g [^[vector number] v ^[fn [string] any] cb]
+                         [(.toFixed (first (map label v)))
+                          (.toUpperCase (first (mapv label v)))
+                          (contains? #{:c} (first (map kind v)))
+                          (g v takes-num)
+                          (g v label)
+                          (.nope (first (map many v)))
+                          (.toFixed (first (map pred? v)))
+                          (.toUpperCase (first (map id v)))
+                          (.toUpperCase (first (mapv id v)))
+                          (.nope (first (map id (identity v))))])"))))
       (testing "[for [T bound] [fn [params] ret]] on a params vector is the fn's generic signature: a call infers
                 its type params from the arguments, checks them against their bounds and is of its result, the
                 body is checked as of the bounds, and [if-nil T a b] gives a result that's nil only when the
@@ -1820,6 +1864,43 @@
                     ["test_kw.cljs" 3 "TS1360"] ["test_kw.cljs" 4 "TS1360"] ["test_kw.cljs" 4 "TS1360"]
                     ["test_kw.cljs" 4 "TS1360"]]
                    (build false))))))
+      (testing "a def of a set literal of keywords (and vars defined as one), or of another such var, is a set of
+                their types, in its namespace and others, whose keys fail when they can't be any of its keywords;
+                not one of other values, a dynamic var or one set!"
+        (let [ms      (- (System/currentTimeMillis) 60000)
+              sources (into {} [(write-source! src 'test.ks-lib
+                                  "(ns test.ks-lib)
+                                   (def a :a)
+                                   (def kinds #{a :b})
+                                   (def mixed #{:a 1})
+                                   (def alias-kinds kinds)
+                                   (def ^:dynamic *dyn* #{:b})
+                                   (def changed #{:b}) (defn change [] (set! changed #{:z}))
+                                   (defn local [^[or :a :c] k ^[or :c :d] d] [(kinds k) (kinds d)])"
+                                  ms)
+                                (write-source! src 'test.ks
+                                  "(ns test.ks (:require [test.ks-lib :as lib]))
+                                   (defn f [^[or :a :c] k ^[set [or :a :c]] s ^[or :c :d] d]
+                                     [(contains? lib/kinds d)
+                                      (contains? lib/alias-kinds d)
+                                      (contains? lib/mixed d)
+                                      (contains? lib/*dyn* d)
+                                      (contains? lib/changed d)
+                                      (contains? lib/kinds k)
+                                      (f :a lib/kinds :c)
+                                      (f :a lib/mixed :c)])"
+                                  ms)])]
+          (reset! warnings [])
+          (binding [esm/*generated-sources* sources
+                    ana/*cljs-warning-handlers* [(fn [type env extra]
+                                                   (when (= :ts-check type)
+                                                     (swap! warnings conj [ana/*cljs-file* (:line env) (:message extra)])))]]
+            (esm/build {:main 'test.ks :output-dir (str (io/file dir "out-ks")) :watch-dirs [(str src)]
+                        :ts-check {:tsc test-tsc}}))
+          (is (= [["test_ks-lib.cljs" 8 "TS2345"] ["test_ks.cljs" 3 "TS2345"] ["test_ks.cljs" 4 "TS2345"]
+                  ["test_ks.cljs" 9 "TS1360"]]
+                 (mapv (fn [[file line message]] [(.getName (io/file (str file))) line (re-find #"TS\d+" message)])
+                   (sort-by (juxt (comp str first) second) @warnings))))))
       (testing "a cljf.ext/defalias names a tag, in its namespace and where it's required; changing it rechecks its
                 uses, an unknown one fails the compile"
         (let [ms      (- (System/currentTimeMillis) 60000)

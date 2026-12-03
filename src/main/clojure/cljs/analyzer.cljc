@@ -2171,14 +2171,21 @@ x                          (not (contains? ret :info)))
                 :else (:tag init-expr))
           ;; the keyword of a def of a keyword literal or of another such
           ;; var (not a dynamic one's, which binding rebinds), whose literal
-          ;; type :ts-check gives the var (cljs.compiler/emit* :def); not one
-          ;; whose name would end the cast's comment (*/)
+          ;; type :ts-check gives the var (cljs.compiler/emit* :def), or the
+          ;; keywords of a def of a set literal of them (keywords and such
+          ;; vars), a set of their types; not one whose name would end the
+          ;; cast's comment (*/)
           ts-keyword (when-not dynamic
-                       (when-let [k (case (:op init-expr)
-                                      :const (when (keyword? (:val init-expr)) (:val init-expr))
-                                      :var (:cljf.esm/ts-keyword (:info init-expr))
-                                      nil)]
-                         (when-not (string/includes? (str k) "*/") k)))
+                       (let [kw  #(case (:op %)
+                                    :const (when (keyword? (:val %)) (:val %))
+                                    :var (let [k (:cljf.esm/ts-keyword (:info %))] (when (keyword? k) k))
+                                    nil)
+                             k   (case (:op init-expr)
+                                   :set (let [ks (map kw (:items init-expr))]
+                                          (when (and (seq ks) (every? some? ks)) (set ks)))
+                                   :var (:cljf.esm/ts-keyword (:info init-expr))
+                                   (kw init-expr))]
+                         (when-not (some #(string/includes? (str %) "*/") (if (set? k) k [k])) k)))
           ;; the value's name, of a def of a JavaScript value, an npm
           ;; module's or a global's (not a dynamic one's, nor a ^js one's,
           ;; which stays any): :ts-check types the var by the value, in its

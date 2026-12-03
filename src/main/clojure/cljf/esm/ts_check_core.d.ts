@@ -69,6 +69,9 @@ declare global {
   // collection is one (its elements are any), a typed one of other
   // elements isn't
   type CljfColl<T> = CljsColl & Elems<T>;
+  // a var defined as a set literal of keywords: a set of their types, which
+  // a key fails only when it can't be any of (SetMember)
+  type CljfSet<T> = LooseSet<T>;
 }
 // a typed collection's elements, and the protocol methods returning one,
 // which the compiler calls before cljs.core's function (first, nth, get)
@@ -89,7 +92,7 @@ type Elem<C> = C extends null | undefined ? never : C extends { __cljsElems?: in
 // an element of C taken out of it (first, nth, a vector's get): of nil, nil
 type ElemOrNil<C> = Elem<C> | Extract<C, null | undefined>;
 // the result of function F, any for a non-function (a keyword, a map)
-type Ret<F> = F extends (...args: any[]) => infer R ? R : any;
+type Ret<F> = F extends (...args: any[]) => infer R ? (unknown extends R ? any : R) : any;
 
 // a ClojureScript map's type of its keywords' values, by their fqn: a map
 // literal's, of its keyword keys ({:mode :dark} is CljsMap<{mode:
@@ -189,11 +192,14 @@ export declare class PersistentHashSet<T = any> extends CljsNotMap {
   constructor(...args: any[]);
   // a set's elements, which contains? and calling it check keys against
   __cljsSet?: T;
-  cljs$core$IFn$_invoke$arity$1<K>(k: K & CljfMember<T, K>): any;
+  // (of this, a var's set too)
+  cljs$core$IFn$_invoke$arity$1<S, K>(this: S, k: K & SetMember<S, K>): any;
+  cljs$core$IFn$_invoke$arity$2<S, K>(this: S, k: K & SetMember<S, K>, nf: any): any;
   static EMPTY: PersistentHashSet;
-  // a literal of runtime values (#{a b}), of its elements
-  static createWithCheck<T>(a: T[]): PersistentHashSet<T>;
-  static createAsIfByAssoc<T>(a: T[]): PersistentHashSet<T>;
+  // a literal of runtime values (#{a b}), of its elements: loose unless
+  // each is one keyword
+  static createWithCheck<A extends any[]>(a: [...A]): RuntimeSet<A>;
+  static createAsIfByAssoc<A extends any[]>(a: [...A]): RuntimeSet<A>;
   static [k: string]: any;
 }
 export declare class PersistentTreeSet extends CljsNotMap {
@@ -270,6 +276,19 @@ export declare class MultiFn extends CljsValue {
 }
 
 type IsAny<T> = 0 extends (1 & T) ? true : false;
+type IsUnion<T, U = T> = T extends any ? ([U] extends [T] ? false : true) : never;
+// a set whose elements' type may name keywords it doesn't hold (a var's,
+// which other code may share, or one of a value of a union of keywords),
+// which a key fails only when it can't be any of (SetMember)
+type LooseSet<T> = PersistentHashSet<T> & { readonly __cljsLooseSet: true };
+// whether each of a set literal's elements' types is one keyword's, so that
+// the set holds each of them
+type AllOneKeyword<A extends any[]> =
+  A extends [infer H, ...infer R] ?
+    (IsAny<H> extends true ? false : [H] extends [Keyword<infer F>] ?
+      (string extends F ? false : IsUnion<F> extends true ? false : AllOneKeyword<R>) : false) :
+  true;
+type RuntimeSet<A extends any[]> = AllOneKeyword<A> extends true ? PersistentHashSet<A[number]> : LooseSet<A[number]>;
 type KwFqn<T> = T extends Keyword<infer F> ? F : never;
 // whether T may be nil: without strictNullChecks ([null] extends [true]),
 // which drops null from unions, that's unknown, taken as not
@@ -285,16 +304,36 @@ type CljfEq<A, B> =
     (string extends KwFqn<NonNullable<A>> ? unknown : string extends KwFqn<NonNullable<B>> ? unknown :
      [Extract<KwFqn<NonNullable<A>>, KwFqn<NonNullable<B>>>] extends [never] ? { __cljfNeverEqual: [A, B] } : unknown)
   : unknown : unknown;
-// of looking up a key of type K in a set of T: unknown, unless T has keywords
-// of literal fqns that K, a keyword type of literal fqns (nil aside), never is
-type CljfMember<T, K> =
+// of looking up a key of type K in a set of T: unknown, unless K is a keyword
+// type of literal fqns (nil aside) that some of T's keywords of literal fqns
+// never are, or of a loose set's (Loose, see LooseSet), all of them
+type CljfMember<T, K, Loose = false> =
   IsAny<T> extends true ? unknown : IsAny<K> extends true ? unknown :
   [NonNullable<K>] extends [never] ? unknown :
   [NonNullable<K>] extends [Keyword<any>] ?
     (string extends KwFqn<NonNullable<K>> ? unknown : string extends KwFqn<Extract<T, Keyword<any>>> ? unknown :
+     [Loose] extends [true] ?
+       ([Extract<KwFqn<Extract<T, Keyword<any>>>, KwFqn<NonNullable<K>>>] extends [never] ?
+          { __cljfNeverMember: KwFqn<Extract<T, Keyword<any>>> } : unknown) :
      [Exclude<KwFqn<Extract<T, Keyword<any>>>, KwFqn<NonNullable<K>>>] extends [never] ? unknown :
      { __cljfNeverMember: Exclude<KwFqn<Extract<T, Keyword<any>>>, KwFqn<NonNullable<K>>> })
   : unknown;
+// of looking up a key of type K in S: CljfMember of a set, unknown otherwise
+// (of a set that may be nil too; of one of several sets, as of their
+// elements, loosely)
+type SetMember<S, K> =
+  IsAny<S> extends true ? unknown :
+  [NonNullable<S>] extends [never] ? unknown :
+  [NonNullable<S>] extends [{ __cljsSet?: infer T }] ?
+    CljfMember<T, K, IsUnion<NonNullable<S>> extends false ? IsLoose<NonNullable<S>> : true> :
+  unknown;
+type IsLoose<S> = S extends { __cljsLooseSet: true } ? true : false;
+// of predicate F over collection C's elements: when F is a set (a literal or
+// a var defined as one), SetMember of them
+type SetPred<F, C> = SetMember<F, Elem<C>>;
+// some, every?, … (called directly), of a set predicate checked as SetPred
+// (without CljsFn's call signature, which would take the call instead)
+type PredFn<R> = (<F, C>(f: F, c: C & SetPred<F, C>) => R) & Arities<R> & { [k: string]: any };
 // = and not=, whose 2-arity fails for keywords that are never equal
 type EqFn = ((...args: any[]) => boolean) & {
   cljs$core$IFn$_invoke$arity$2<A, B>(a: A, b: B & CljfEq<A, B>): boolean;
@@ -306,7 +345,7 @@ type EqFn = ((...args: any[]) => boolean) & {
 type Seq = CljsColl;
 type Coll = CljsColl;
 // a seq function whose 2-arity keeps its collection's elements (filter, take)
-type KeepingFn = SeqFn & { cljs$core$IFn$_invoke$arity$2<X, C>(x: X, c: C): CljfColl<Elem<C>> };
+type KeepingFn = SeqFn & { cljs$core$IFn$_invoke$arity$2<X, C>(x: X, c: C & SetPred<X, C>): CljfColl<Elem<C>> };
 
 export type Core = {
   Keyword: typeof Keyword;
@@ -371,9 +410,9 @@ export type Core = {
   not_EQ_: EqFn;
   identical_QMARK_: CljsFn<boolean>;
   boolean: CljsFn<boolean>;
-  // of a set literal, fails for its keywords the key is never (without
+  // of a set, fails as SetMember (without
   // CljsFn's call signature, which would take the call instead)
-  contains_QMARK_: (<C, K>(coll: C, k: K & (C extends { __cljsSet?: infer T } ? CljfMember<T, K> : unknown)) => boolean) &
+  contains_QMARK_: (<C, K>(coll: C, k: K & SetMember<C, K>) => boolean) &
     Arities<boolean> & { [k: string]: any };
   // of a typed map its value's type (not checking the key, which the
   // -lookup the compiler tries first does)
@@ -394,9 +433,10 @@ export type Core = {
   // a map destructured, which a seq of keys and values (& {:keys [...]}) becomes
   __destructure_map<M>(m: M): M;
   empty_QMARK_: CljsFn<boolean>;
-  every_QMARK_: CljsFn<boolean>;
-  not_any_QMARK_: CljsFn<boolean>;
-  not_every_QMARK_: CljsFn<boolean>;
+  every_QMARK_: PredFn<boolean>;
+  not_any_QMARK_: PredFn<boolean>;
+  not_every_QMARK_: PredFn<boolean>;
+  some: PredFn<any>;
   nil_QMARK_: CljsFn<boolean>;
   some_QMARK_: CljsFn<boolean>;
   true_QMARK_: CljsFn<boolean>;
@@ -430,8 +470,13 @@ export type Core = {
   random_uuid: CljsFn<UUID>;
   vector: CljsFn<PersistentVector>;
   vec: (<C>(c: C) => PersistentVector<Elem<C>>) & CljsFn<PersistentVector>;
-  mapv: { cljs$core$IFn$_invoke$arity$2<F, C>(f: F, c: C): PersistentVector<Ret<F>> } & CljsFn<PersistentVector>;
-  filterv: { cljs$core$IFn$_invoke$arity$2<F, C>(f: F, c: C): PersistentVector<Elem<C>> } & CljsFn<PersistentVector>;
+  // of a function of the elements, its result (inferred for a generic
+  // function), else Ret's
+  mapv: {
+    cljs$core$IFn$_invoke$arity$2<C, R>(f: (x: Elem<C>) => R, c: C): PersistentVector<R>;
+    cljs$core$IFn$_invoke$arity$2<F, C>(f: F, c: C): PersistentVector<Ret<F>>;
+  } & CljsFn<PersistentVector>;
+  filterv: (<F, C>(f: F, c: C & SetPred<F, C>) => PersistentVector<Elem<C>>) & Arities<PersistentVector> & { [k: string]: any };
   subvec: CljsFn<PersistentVector>;
   hash_map: CljsFn<PersistentHashMap>;
   array_map: CljsFn<PersistentArrayMap>;
@@ -446,7 +491,10 @@ export type Core = {
   cons: CljsFn<Seq>;
   keys: CljsFn<Seq>;
   vals: CljsFn<Seq>;
-  map: SeqFn & { cljs$core$IFn$_invoke$arity$2<F, C>(f: F, c: C): CljfColl<Ret<F>> };
+  map: SeqFn & {
+    cljs$core$IFn$_invoke$arity$2<C, R>(f: (x: Elem<C>) => R, c: C): CljfColl<R>;
+    cljs$core$IFn$_invoke$arity$2<F, C>(f: F, c: C): CljfColl<Ret<F>>;
+  };
   filter: KeepingFn;
   remove: KeepingFn;
   keep: SeqFn;

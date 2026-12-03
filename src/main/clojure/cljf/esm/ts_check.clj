@@ -42,9 +42,11 @@
 
 (def ^:private keyword-var
   "A top-level var's declaration of a keyword's var, which the compiler
-  casts to its keyword's type (cljs.compiler/emit* :def): its local name and
-  type."
-  #"^var ([\w$]+) = /\*\* @type \{(CljfKeyword<\"(?:[^\"\\]|\\.)*\">)\} \*/ ")
+  casts to its keyword's type, or of a keyword set's, cast to a set of
+  theirs (cljs.compiler/emit* :def): its local name and type."
+  ;; possessive, without alternation inside the repetitions, which Java's
+  ;; regexes match recursively: a large set's line would overflow the stack
+  #"^var ([\w$]+) = /\*\* @type \{(CljfKeyword<\"[^\"\\]*+(?:\\.[^\"\\]*+)*+\">|CljfSet<CljfKeyword<\"[^\"\\]*+(?:\\.[^\"\\]*+)*+\">(?: \| CljfKeyword<\"[^\"\\]*+(?:\\.[^\"\\]*+)*+\">)*+>)\} \*/ ")
 
 (def ^:private js-var
   "A top-level var's declaration of a JavaScript value's var (an npm

@@ -1076,19 +1076,46 @@
          (when (ts-signature tag)
            (ts-var-type env info tag))))))
 
+(defn- ts-fn-value-type
+  "For :ts-check, the function type of arg, a var passed as a value, when
+  it's a single-arity, non-variadic fn with a ^[...] tag (its return's or a
+  param's, any for the others) or a generic signature, so that what it's
+  passed to (map, filter, a ^[fn ...] param) knows its result and params.
+  Not a dynamic var's, which binding rebinds, nor cljs.core's, which its
+  .d.ts types."
+  [env {:keys [op info]}]
+  #?(:clj
+     (when (and (= :var op) (:fn-var info) (not (:dynamic info)) (not (:variadic? info))
+                (not= 'cljs.core (:ns info))
+                (== 1 (count (:method-params info))))
+       (let [n      (count (first (:method-params info)))
+             ret    (get (:cljf.esm/ts-returns info) n)
+             params (get (:cljf.esm/ts-params info) n)]
+         (cond
+           (ts-signature ret) (ts-var-type env info ret)
+           (or ret (some some? params))
+           (let [ps (map #(if % (ts-var-type env info %) "any") (take n (concat params (repeat nil))))
+                 r  (if ret (ts-var-type env info ret) "any")]
+             (when (and r (every? some? ps))
+               (str "((" (string/join ", " (map-indexed #(str "p" %1 ": " %2) ps)) ") => " r ")"))))))))
+
 (defn- ts-checked-args
-  "For :ts-check, args of a call of var info, each of a param the arity
+  "For :ts-check, args of a call of var info: each of a var of a tagged fn
+  cast to its function type (ts-fn-value-type), each of a param the arity
   called has a ^[...] type tag of checked against its type: TypeScript
   reports an argument that doesn't satisfy it."
   [env info args]
   #?(:clj
-     (if-let [tags (when (:ts-check (:options @env/*compiler*))
-                     (ts-arity-tag (:cljf.esm/ts-params info) info (count args)))]
-       (map-indexed (fn [i arg]
-                      (if-let [t (some->> (get tags i) (ts-var-type env info))]
-                        #(emits "/** @satisfies {" t "} */ (" arg ")")
-                        arg))
-                    args)
+     (if (:ts-check (:options @env/*compiler*))
+       (let [tags (ts-arity-tag (:cljf.esm/ts-params info) info (count args))]
+         (map-indexed (fn [i arg]
+                        (let [arg (if-let [t (ts-fn-value-type env arg)]
+                                    #(emits "/** @type {" t "} */ (" arg ")")
+                                    arg)]
+                          (if-let [t (some->> (get tags i) (ts-var-type env info))]
+                            #(emits "/** @satisfies {" t "} */ (" arg ")")
+                            arg)))
+                      args))
        args)
      :cljs args))
 
@@ -1606,11 +1633,18 @@
             (if (and goog-define (= :invoke (:op init)))
               ;; no override, the default value of (goog/define name default)
               (second (:args init))
-              ;; for :ts-check, a keyword's var is of its literal type
+              ;; for :ts-check, a keyword's var is of its literal type, a
+              ;; keyword set's a set of theirs
               ;; (cljf.esm.ts-check types other vars any)
               (cond
                 (not (:ts-check (:options @env/*compiler*))) init
-                ts-keyword (list (str "/** @type {CljfKeyword<" (pr-str (subs (str ts-keyword) 1)) ">} */ (") init ")")
+                ts-keyword (let [kt #(str "CljfKeyword<" (pr-str (subs (str %) 1)) ">")]
+                             (list (str "/** @type {"
+                                        (if (set? ts-keyword)
+                                          (str "CljfSet<" (string/join " | " (map kt (sort ts-keyword))) ">")
+                                          (kt ts-keyword))
+                                        "} */ (")
+                                   init ")"))
                 ;; and a JavaScript value's of the value's type, which
                 ;; cljf.esm.ts-check doesn't type any
                 js-value (list "/* cljf-ts-js */ " init)

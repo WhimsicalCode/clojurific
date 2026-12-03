@@ -217,8 +217,8 @@
                           (keyword? m) (subs (str m) 1)
                           (symbol? m)
                           (or (union-of m)
-                              (some-> (:cljf.esm/ts-keyword ((requiring-resolve 'cljs.analyzer/resolve-var) &env m))
-                                      str (subs 1))
+                              (let [k (:cljf.esm/ts-keyword ((requiring-resolve 'cljs.analyzer/resolve-var) &env m))]
+                                (when (keyword? k) (subs (str k) 1)))
                               (bad (str (pr-str m) " is neither a var defined as a keyword nor a defunion's name")))
                           :else (bad (str "a member is a keyword, a var or a union, got " (pr-str m)))))]
       (swap! compiler update-in [:cljs.analyzer/namespaces ns :cljf.esm/ts-union-members target]
