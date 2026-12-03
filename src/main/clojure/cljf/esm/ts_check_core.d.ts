@@ -137,6 +137,8 @@ type FromPairs<A extends any[], R = {}> =
   A extends [infer K, infer V, ...infer Rest] ?
     (K extends Keyword<infer F> ? (string extends F ? any : FromPairs<Rest, R & { [P in F]: V }>) : any) :
   any;
+// the keywords of a map type's keys, as a set literal's of constants is
+type KeywordsOf<M> = 0 extends 1 & M ? any : { [F in keyof M]: Keyword<F & string> }[keyof M];
 type FromArrays<K extends any[], V extends any[], R = {}> =
   K extends [] ? Flat<R> :
   K extends [infer K1, ...infer KR] ?
@@ -182,9 +184,16 @@ export declare class PersistentVector<T = any> extends CljsNotMap {
   static fromArray<T>(a: T[], ...args: any[]): PersistentVector<T>;
   static [k: string]: any;
 }
-export declare class PersistentHashSet extends CljsNotMap {
+export interface PersistentHashSet<T = any> extends Elems<T> {}
+export declare class PersistentHashSet<T = any> extends CljsNotMap {
   constructor(...args: any[]);
+  // a set's elements, which contains? and calling it check keys against
+  __cljsSet?: T;
+  cljs$core$IFn$_invoke$arity$1<K>(k: K & CljfMember<T, K>): any;
   static EMPTY: PersistentHashSet;
+  // a literal of runtime values (#{a b}), of its elements
+  static createWithCheck<T>(a: T[]): PersistentHashSet<T>;
+  static createAsIfByAssoc<T>(a: T[]): PersistentHashSet<T>;
   static [k: string]: any;
 }
 export declare class PersistentTreeSet extends CljsNotMap {
@@ -276,6 +285,16 @@ type CljfEq<A, B> =
     (string extends KwFqn<NonNullable<A>> ? unknown : string extends KwFqn<NonNullable<B>> ? unknown :
      [Extract<KwFqn<NonNullable<A>>, KwFqn<NonNullable<B>>>] extends [never] ? { __cljfNeverEqual: [A, B] } : unknown)
   : unknown : unknown;
+// of looking up a key of type K in a set of T: unknown, unless T has keywords
+// of literal fqns that K, a keyword type of literal fqns (nil aside), never is
+type CljfMember<T, K> =
+  IsAny<T> extends true ? unknown : IsAny<K> extends true ? unknown :
+  [NonNullable<K>] extends [never] ? unknown :
+  [NonNullable<K>] extends [Keyword<any>] ?
+    (string extends KwFqn<NonNullable<K>> ? unknown : string extends KwFqn<Extract<T, Keyword<any>>> ? unknown :
+     [Exclude<KwFqn<Extract<T, Keyword<any>>>, KwFqn<NonNullable<K>>>] extends [never] ? unknown :
+     { __cljfNeverMember: Exclude<KwFqn<Extract<T, Keyword<any>>>, KwFqn<NonNullable<K>>> })
+  : unknown;
 // = and not=, whose 2-arity fails for keywords that are never equal
 type EqFn = ((...args: any[]) => boolean) & {
   cljs$core$IFn$_invoke$arity$2<A, B>(a: A, b: B & CljfEq<A, B>): boolean;
@@ -301,7 +320,10 @@ export type Core = {
   // a literal: new PersistentVector(null, n, 5, EMPTY_NODE, [x1, ...], null)
   PersistentVector: { new <T>(meta: any, cnt: number, shift: number, root: any, tail: T[], hash: any): PersistentVector<T> } &
     typeof PersistentVector;
-  PersistentHashSet: typeof PersistentHashSet;
+  // a literal of constants: new PersistentHashSet(null, new PersistentArrayMap(null, n, [k1, null, ...], null), null),
+  // of its keywords (any when one isn't a keyword's literal)
+  PersistentHashSet: { new <M>(meta: any, m: CljsMap<M>, hash: any): PersistentHashSet<KeywordsOf<M>> } &
+    typeof PersistentHashSet;
   PersistentTreeSet: typeof PersistentTreeSet;
   PersistentQueue: typeof PersistentQueue;
   List: typeof List;
@@ -349,7 +371,10 @@ export type Core = {
   not_EQ_: EqFn;
   identical_QMARK_: CljsFn<boolean>;
   boolean: CljsFn<boolean>;
-  contains_QMARK_: CljsFn<boolean>;
+  // of a set literal, fails for its keywords the key is never (without
+  // CljsFn's call signature, which would take the call instead)
+  contains_QMARK_: (<C, K>(coll: C, k: K & (C extends { __cljsSet?: infer T } ? CljfMember<T, K> : unknown)) => boolean) &
+    Arities<boolean> & { [k: string]: any };
   // of a typed map its value's type (not checking the key, which the
   // -lookup the compiler tries first does)
   get: {

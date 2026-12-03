@@ -1398,6 +1398,22 @@
                          (.toFixed (first (map str s)))
                          (f [\"a\"] (rest s) st)
                          [(.nope (first [])) (.nope (first (conj v 1))) (.toUpperCase (first st))])"))))
+      (testing "a set literal is a set of its elements, of constants (which aren't all keywords: any) or not,
+                and contains? and calling it fail for its keywords the key never is"
+        (is (= [[4 "TS1360"] [7 "TS1360"] [8 "TS1360"] [9 "TS2345"] [11 "TS2345"]]
+               (build "(def b :b)
+                       (defn f [^[set [or :a :b]] s ^[or :a :c nil] k]
+                         [(f #{:a :c} k)
+                          (f #{:a b} k)
+                          (f #{:a 1} k)
+                          (f #{b :c} k)
+                          (f #{(first #{:c})} k)
+                          (contains? #{:a b} k)
+                          (contains? #{:a :c} k)
+                          (#{b :c} k)
+                          (#{:a 1} k)
+                          (contains? s :z)
+                          (contains? [:a :b] 0)])"))))
       (testing "[for [T bound] [fn [params] ret]] on a params vector is the fn's generic signature: a call infers
                 its type params from the arguments, checks them against their bounds and is of its result, the
                 body is checked as of the bounds, and [if-nil T a b] gives a result that's nil only when the
