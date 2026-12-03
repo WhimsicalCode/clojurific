@@ -2566,15 +2566,16 @@
                                  (~c p#)
                                  ~(emit pred expr more)))))
              gres (gensym "res__")
-             ;; a local or a function var's pred (not a dynamic var's, a
-             ;; macro's or a js/ value's, which evaluate once, before expr) is
-             ;; called as itself rather than as a local bound to it, so that
-             ;; (condp = x ...)'s tests are calls of =, which :ts-check checks
+             ;; a local's or a cljs.core function's pred (not another var's,
+             ;; which set! may change while expr evaluates, a macro's or a js/
+             ;; value's, which evaluate once, before expr) is called as itself
+             ;; rather than as a local bound to it, so that (condp = x ...)'s
+             ;; tests are calls of =, which :ts-check checks
              direct? (core/and (core/symbol? pred) (core/next clauses)
                                (core/or (core/contains? (:locals &env) pred)
                                         (core/let [v (try (ana/resolve-var (dissoc &env :locals) pred nil)
                                                           (catch #?(:clj Exception :cljs :default) _ nil))]
-                                          (core/and (:fn-var v) (core/not (:dynamic v))
+                                          (core/and (:fn-var v) (core/= 'cljs.core (:ns v)) (core/not (:dynamic v))
                                                     (core/nil? (ana/get-expander pred &env))))))]
     `(let [~@(when-not direct? [gpred pred])
            ~gexpr ~expr]
