@@ -796,7 +796,7 @@
   a .d.ts type can't be named, and a tag's operators, keyword, uuid and
   collections."
   '#{any unknown never void undefined null object string number boolean bigint symbol keyword uuid vector seq set
-     or fn ts ? js for if-nil
+     or fn ts ? opt js for if-nil
      break case catch class const continue debugger default delete do else enum
      export extends false finally function if implements import in instanceof
      interface let new package private protected public return static super switch
@@ -820,9 +820,10 @@
      js/Name, or alias/Name of an npm require), with arguments it applies a
      generic ([Map string number]); [or a b] is a union, [fn [a b] r] a
      function, a map a ClojureScript map's type of its keywords' values
-     ({:mode string :size [? number]}, ? making a key optional, & any
-     allowing others), [js {:x number}] a JavaScript object's, [ts \"...\"]
-     TypeScript as is. keyword is any keyword, uuid a UUID, [vector T],
+     ({:mode string :size [? number]}, & any allowing others), [js {:x
+     number}] a JavaScript object's, [ts \"...\"] TypeScript as is. [? T] is a
+     T or nil, as a map's value a key that may be left out too, and [opt T] a
+     map's key that may be left out, but isn't nil. keyword is any keyword, uuid a UUID, [vector T],
      [seq T] and [set T] a collection of T's. nil is null,
      strings, numbers, booleans and keywords (cljs.core.Keyword of the
      keyword) are literal types. [for [T bound ...] [fn ...]] is a generic
@@ -871,10 +872,12 @@
            obj   (fn [ty m prop]
                    (str "{" (string/join ", "
                               (for [[k v] (dissoc m '&)
-                                    :let [opt (and (vector? v) (= '? (first v)))]]
-                                (if (and opt (not= 2 (count v)))
-                                  (bad v)
-                                  (str (prop k) (when opt "?") ": " (ty (if opt (second v) v))))))
+                                    :let [h (when (vector? v) (first v))]]
+                                ;; [? T]: the key may be left out, or its value
+                                ;; nil; [opt T]: left out, but not nil
+                                (cond (and (= 'opt h) (= 2 (count v))) (str (prop k) "?: " (ty (second v)))
+                                      (= '? h) (str (prop k) "?: " (ty v))
+                                      :else (str (prop k) ": " (ty v)))))
                         "}"))
            ;; a function's params and result: (p0: A, p1: B) => R
            fnty  (fn [ty x [params ret :as args]]
@@ -890,7 +893,7 @@
                      (= 'keyword x) "CljfKeyword<string>"
                      (= 'uuid x) "CljfUUID"
                      ('#{vector seq set} x) "CljfColl<any>"
-                     (symbol? x) (if ('#{or fn ts ? js for if-nil} x) (bad x) (tname x))
+                     (symbol? x) (if ('#{or fn ts ? opt js for if-nil} x) (bad x) (tname x))
                      ;; a ClojureScript map's, open (& any: other keys may be
                      ;; looked up) or not
                      (map? x) (case (get x '& ::closed)
@@ -936,8 +939,11 @@
                          ts (if (and (= 1 (count args)) (string? (first args)))
                                (str "(" (string/replace (first args) #"[\r\n\u2028\u2029]+" " ") ")")
                                (bad x))
-                         ;; only a map type's values are optional
-                         ? (bad x)
+                         ;; a T or nil (of a map type's key, which may be left
+                         ;; out too)
+                         ? (if (= 1 (count args)) (str "(" (ty (first args)) " | null)") (bad x))
+                         ;; only a map type's value
+                         opt (bad x)
                          (keyword uuid) (if args (bad x) (ty h))
                          ;; a collection of its elements' type
                          (vector seq set) (if (= 1 (count args)) (str "CljfColl<" (ty (first args)) ">") (bad x))

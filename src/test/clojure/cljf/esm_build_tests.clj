@@ -1525,7 +1525,7 @@
                 compiler emits, assignments to what's initially nil or the typed imports; a nil check narrows a
                 tagged local or param, as does a test of an untagged one (if, when, when-let), in a let in
                 expression position too, which a fn closing over it sees typed, a local and tests, and an and
-                as if's test; an :or default leaves an optional key's value defined; a defonce isn't used before
+                as if's test; an :or default leaves an optional key's value nilable; a defonce isn't used before
                 it's assigned; not, without :strict-null, a loop local recur sets from a value computed from it"
         (let [code "(defn a [] (.-id (.querySelector js/document \"a\")))
                     (defn b [^[or string nil] s] (.toUpperCase s))
@@ -1543,12 +1543,12 @@
                     (defonce dd :d) (defn ddd [] dd)"
               opts #(hash-map :ts-check {:tsc test-tsc :tsconfig (str (io/file ts "tsconfig.json")) :strict-null %})]
           (is (= [] (build code)))
-          (is (= [[2 "TS2531"] [3 "TS18047"] [9 "TS18047"] [14 "TS18048"]] (build code (opts true))))
-          (is (= [[2 "TS2531"] [3 "TS18047"] [9 "TS18047"] [14 "TS18048"]] (build code (opts '#{test.tags}))))
+          (is (= [[2 "TS2531"] [3 "TS18047"] [9 "TS18047"] [14 "TS18047"] [14 "TS18047"]] (build code (opts true))))
+          (is (= [[2 "TS2531"] [3 "TS18047"] [9 "TS18047"] [14 "TS18047"] [14 "TS18047"]] (build code (opts '#{test.tags}))))
           (is (= [] (build code (opts '#{test.other}))))
           (testing "without :strict-null, as :tsconfig's strictNullChecks has it"
             (spit (io/file ts "strict.json") "{\"extends\": \"./tsconfig.json\", \"compilerOptions\": {\"strictNullChecks\": true}}")
-            (is (= [[2 "TS2531"] [3 "TS18047"] [9 "TS18047"] [14 "TS18048"]]
+            (is (= [[2 "TS2531"] [3 "TS18047"] [9 "TS18047"] [14 "TS18047"] [14 "TS18047"]]
                    (build code {:ts-check {:tsc test-tsc :tsconfig (str (io/file ts "strict.json"))}}))))))
       (testing "an async function's calls are its promises, not of its body's inferred result"
         (is (= [] (build "(defn ^:async label [] \"ok\")
@@ -1564,8 +1564,18 @@
           (is (= [[3 "TS2339"]] (build code)))
           (is (= [[3 "TS2339"] [6 "TS18047"]]
                  (build code {:ts-check {:tsc test-tsc :tsconfig (str (io/file ts "tsconfig.json")) :strict-null true}})))))
-      (testing "with :strict-null, a keyword's default leaves an optional key's value defined, as a lookup's"
-        (is (= [] (build "(defn g ^[{:y [? number]}] [] {:y 1})
+      (testing "[? T] is a T or nil; a map type's [? T] key may be left out or nil, its [opt T] key left out, not nil"
+        (let [code "(defn f [^[? string] s] (.toUpperCase s))
+                    (defn g ^[{:a [? string]}] [] (if (f nil) {} {:a nil}))
+                    (defn h [] [(f \"x\") (f nil) (f 1) (.toUpperCase (:a (g)))])
+                    (defn o [^[{:a [opt string]}] {:keys [a] :or {a \"\"}}] [(.toUpperCase a) (o {}) (o {:a \"x\"})])
+                    (defn p [] (o {:a nil}))
+                    (defn q [^[{:a [opt string]}] m] (.toUpperCase (:a m)))"]
+          (is (= [[4 "TS1360"]] (build code)))
+          (is (= [[2 "TS18047"] [4 "TS1360"] [4 "TS2531"] [6 "TS1360"] [7 "TS2531"]]
+                 (build code {:ts-check {:tsc test-tsc :tsconfig (str (io/file ts "tsconfig.json")) :strict-null true}})))))
+      (testing "with :strict-null, a keyword's default leaves an optional key's value nilable, as its key may hold nil"
+        (is (= [[3 "TS2531"]] (build "(defn g ^[{:y [? number]}] [] {:y 1})
                           (defn f [] (.toFixed (:y (g) 0)))"
                          {:ts-check {:tsc test-tsc :tsconfig (str (io/file ts "tsconfig.json")) :strict-null true}}))))
       (testing "with :strict-null, a nilable map's lookup and a nilable collection's element may be nil, but with a
@@ -1976,7 +1986,7 @@
                  (cause #(build uses "(ns test.al-lib (:require [cljf.ext :refer [defalias]]))\n(defalias uuid number)"
                                 (+ (System/currentTimeMillis) 6000)))))))
       (testing "an invalid type tag fails the compile, naming it"
-        (doseq [tag ["[fn string]" "[:nope string]" "[{:x [? string number]}]" "[nope/T]" "[ts \"*/\"]" "[or]" "[?]" "[? string]" "[js string]" "[{\"a\" number}]" "[{& string}]" "[js {& any}]" "[keyword string]" "[uuid string]" "[vector]" "[seq string number]"
+        (doseq [tag ["[fn string]" "[:nope string]" "[{:x [? string number]}]" "[nope/T]" "[ts \"*/\"]" "[or]" "[?]" "[? string number]" "[opt string]" "[{:x [opt string number]}]" "[js string]" "[{\"a\" number}]" "[{& string}]" "[js {& any}]" "[keyword string]" "[uuid string]" "[vector]" "[seq string number]"
                      "[for [T any] T]" "[for [string any] [fn [string] string]]" "[for [T any T number] [fn [T] T]]"
                      "[for [my-type any] [fn [my-type] my-type]]" "[if-nil string]"]]
           (is (thrown-with-msg? clojure.lang.ExceptionInfo

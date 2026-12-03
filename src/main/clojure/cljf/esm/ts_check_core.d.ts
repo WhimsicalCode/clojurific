@@ -111,15 +111,18 @@ export declare class CljsMap<T = any> extends CljsColl {
   cljs$core$ILookup$_lookup$arity$3?<M, K, D>(this: M, _: any, k: K & CheckKey<M, K>, nf: D): LookupD<M, K, D>;
 }
 // the type of key F's value in M, any but in a typed map, nil in nil (a
-// nilable map's lookup may be nil)
-type Lookup<M, F extends string> = M extends null | undefined ? M
-  : M extends CljsMap<infer T> ? (F extends keyof T ? T[F] : any) : any;
+// nilable map's lookup may be nil); an optional key left out is Missing, nil
+// (not undefined), or nothing with a default
+type Lookup<M, F extends string, Missing = null> = M extends null | undefined ? M
+  : M extends CljsMap<infer T>
+    ? (F extends keyof T ? ({} extends Pick<T, F> ? Exclude<T[F], undefined> | Missing : T[F]) : any)
+    : any;
 // of key K: a keyword's value in a typed map, else an element of a typed
 // collection (a vector's index), else any
-type LookupK<M, K> = K extends Keyword<infer F> ? Lookup<M, F> : ElemOrNil<M>;
+type LookupK<M, K, Missing = null> = K extends Keyword<infer F> ? Lookup<M, F, Missing> : ElemOrNil<M>;
 // with a default (:or), an optional key's value isn't undefined, nor a nil
-// map's: a key a map doesn't have is the default
-type LookupD<M, K, D> = Exclude<LookupK<NonNullable<M>, K>, undefined> | D;
+// map's: a key a map doesn't have is the default ([? T]'s nil value isn't)
+type LookupD<M, K, D> = Exclude<LookupK<NonNullable<M>, K, never>, undefined> | D;
 // the keys a lookup in M may name: any but a tag's, those of its values' type
 // (a type with __cljsClosed, which other values' index signatures make any)
 type MapKeys<M> = M extends null | undefined ? never
