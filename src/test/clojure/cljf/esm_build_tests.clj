@@ -1464,6 +1464,51 @@
                               (defn u [] [(ft? 1 :b) (ft? 1) (two \"s\")])
                               (defn v [] (ft? 1 :a :c))
                               (defn w [] (two 1 2 \"x\"))"))))
+      (testing "assoc, dissoc and update of a tagged map check its keys and values, keep its type and type their
+                results (a key dissoc'ed may be left out); of a map literal they add and remove its keys; a key
+                of a union of keywords fails when any of them does; a key assoc'ed to an open map can change"
+        (is (= [[3 "TS2345"] [4 "TS2345"] [5 "TS2345"] [6 "TS2345"] [7 "TS2345"] [8 "TS2345"] [10 "TS2322"] [11 "TS2322"]
+                [16 "TS2345"] [17 "TS2345"]]
+               (build "(defn f [^[{:mode [or :light :dark] :size [? number]}] m]
+                         [(assoc m :mode :drak)
+                          (assoc m :moed :light)
+                          (dissoc m :moed)
+                          (assoc m :mode :dark :size \"x\")
+                          (update m :mode str)
+                          (assoc m :mode :dark :size 1 :moed 2)
+                          (assoc (dissoc m :mode) :mode :light)])
+                       (defn g ^[{:mode [or :light :dark]}] [^[{:mode [or :light :dark]}] m] (dissoc m :mode))
+                       (defn h ^[{:mode [or :light :dark]}] [] (assoc {:mode :light} :mode :drak))
+                       (defn i ^[{:x number :y number}] [^[{:x number & any}] p] (assoc p :y 1))
+                       (defn j ^[{:x number :y number}] [^[{:x [opt number] :y number}] p] (-> {} (assoc :x 1) (merge p) (assoc :x 2 :y 3 :z 4)))
+                       (defn k [m] [(assoc m :a 1) (update m :a inc) (dissoc m :a :b) (assoc [1] 0 2) (assoc nil :a 1 :b 2 :c 3)])
+                       (defn l [^[{:a number :b string}] m ^[or :a :b] k ^[or :a :moed] j]
+                         [(assoc m k \"x\")
+                          (assoc m j 1)])
+                       (defn o ^[{:x number :mode keyword}] [^[{:x number & any}] m] (-> m (assoc :mode :a) (assoc :mode :b :n nil) (assoc :n 1)))
+                       (defn p [^[{:a [or \"x\" \"y\"] :b number :c [or \"p\" \"q\"]}] m] (assoc m :a \"x\" :b 1 :c \"p\"))"))))
+      (testing "assoc-in and update-in of a literal path check and type each key as assoc does, and that a value
+                they go on in may be a map; of a union of literal paths, each; other paths aren't checked"
+        (is (= [[3 "TS2345"] [4 "TS2345"] [5 "TS2345"] [7 "TS2345"] [8 "TS2345"] [9 "TS2345"] [12 "TS2322"]
+                [18 "TS2345"] [19 "TS2345"]]
+               (build "(defn f [^[{:mode [or :light :dark] :rect [? {:x number :y number}] :style {:fill string & any}}] m p x]
+                         [(assoc-in m [:rect :x] \"1\")
+                          (assoc-in m [:rcet :x] 1)
+                          (assoc-in m [:rect :z] 1)
+                          (assoc-in m [:style :stroke] 1)
+                          (update-in m [:style :fill] inc)
+                          (update-in m [:mode] (fn [_] :drak))
+                          (assoc-in m (if x [:rect :x] [:rect :zz]) 1)
+                          (assoc-in m (if x [:rect :x] [:rect :y]) 1)
+                          [(assoc-in m p 1) (assoc-in m (when x [:mode]) :dark) (update-in m [:rect :y] + 1 2 3 4)]])
+                       (defn g ^[{:a {:b number}}] [] (assoc-in {} [:a :b] \"x\"))
+                       (defn h ^[{:a {:b number} :c [? {:b number}]}] [^[{:a {:b number} :c [? {:b number}]}] m]
+                         (-> m (assoc-in [:a :b] 1) (update-in [:c :b] + 1)))
+                       (defn i [m v] [(assoc-in m [:a :b] 1) (update-in m [:a :b] inc) (assoc-in nil [:a :b] 1) (assoc-in v [0 :a] 1) (assoc-in m [] 1)])
+                       (defn j [^[{:n number :s [? string] :v [vector number] :m [? {:x number}]}] m]
+                         [(assoc-in m [:n] 2) (assoc-in m [:v 0] 1) (assoc-in m [:m :x] 1)
+                          (assoc-in m [:n :x] 1)
+                          (update-in m [:s :x] str)])"))))
       (testing "[tuple A B] is a vector of A or B: a vector literal is checked position by position, another vector
                 as a collection of either"
         (is (= [[6 "TS1360"] [7 "TS1360"] [8 "TS1360"] [9 "TS1360"] [10 "TS1360"]]

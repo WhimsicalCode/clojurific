@@ -62,9 +62,9 @@ declare global {
   type CljfKeyword<F extends string> = Keyword<F>;
   type CljfUUID = UUID;
   // a tag's, whose keys are all of the map's: looking up another fails
-  type CljfMap<T> = CljsMap<T> & { __cljsClosed?: true };
+  type CljfMap<T> = CljsMap<T> & { __cljsClosed?: true; __cljsTag?: true };
   // an open one's (& any), whose other keys may be looked up, typed any
-  type CljfOpenMap<T> = CljsMap<T>;
+  type CljfOpenMap<T> = CljsMap<T> & { __cljsTag?: true };
   // a [vector T], [seq T] or [set T] tag's: a collection of T. Any untyped
   // collection is one (its elements are any), a typed one of other
   // elements isn't
@@ -102,9 +102,9 @@ type Ret<F> = F extends (...args: any[]) => infer R ? (unknown extends R ? any :
 // literal's, of its keyword keys ({:mode :dark} is CljsMap<{mode:
 // Keyword<"dark">}>), or a ^[{...}] tag's (CljfMap). Looking up a key
 // a tag's doesn't have fails (of a union of maps, of all of them tags'); a
-// literal's has the keys of its value, which assoc and recur add to. Other
-// maps (assoc's, merge's, a function's) are untyped, CljsMap<any>, which
-// any map type takes: its members are optional.
+// literal's has the keys of its value, which assoc (Assoc) and recur add
+// to. Other maps (merge's, a function's, assoc's of an untyped map) are
+// untyped, CljsMap<any>, which any map type takes: its members are optional.
 export declare class CljsMap<T = any> extends CljsColl {
   // the values' types, which assigning a map to a map type compares
   __cljsMap?: T;
@@ -137,6 +137,176 @@ type MapKeys<M> = M extends null | undefined ? never
 type CheckKey<M, K> = K extends Keyword<infer F>
   ? (string extends F ? unknown : F extends MapKeys<M> ? unknown : { "is a key of the map, whose keys are": MapKeys<M> })
   : unknown;
+// a tag's map type (CljfMap or CljfOpenMap, which assoc checks values for
+// and keeps), never for other maps (a literal's, whose keys assoc adds to)
+type TagOf<M> = M extends { __cljsTag?: infer G; __cljsMap?: infer T }
+  ? (unknown extends G ? never : Exclude<T, undefined>)
+  : never;
+// tagged map M's tag with values T, closed as M's is
+type Retag<M, T> = M extends { __cljsClosed?: infer C }
+  ? (unknown extends C ? CljfOpenMap<T> : CljfMap<T>)
+  : CljfOpenMap<T>;
+type IsAny<T> = 0 extends 1 & T ? true : false;
+// whether a map's values' type is untyped: any, or unknown (inferred from
+// an untyped collection, which isn't a map literal's object type)
+type Untyped<T> = IsAny<T> extends true ? true : [Exclude<T, undefined>] extends [object] ? false : true;
+// the value assoc may give key F of tagged map M (its key's type, but
+// undefined: nil is null), unknown for other maps and keys
+type AssocVal<M, F extends string> = [TagOf<M>] extends [never] ? unknown
+  : F extends keyof TagOf<M> ? Exclude<TagOf<M>[F], undefined> : unknown;
+// a requirement a value V for key K of a tagged map M isn't of its key's
+// type fails, naming it: of a key of a union of keywords, what any of them
+// fails
+type CheckVal<M, K, V> = IsAny<M> extends true ? unknown
+  : AllOf<K extends Keyword<infer F>
+    ? (string extends F ? never
+      : [V] extends [AssocVal<NonNullable<M>, F>] ? never
+      : { "is the value of a key whose type is": AssocVal<NonNullable<M>, F> })
+    : never>;
+// map M with key F's value V: a tagged map's type (of a key it may leave
+// out, with that key now required; an open one's with a key it doesn't
+// have, F of V's widened type, which another assoc of F may change), a
+// literal's with F of type V, any other map untyped
+type Assoc1<M, F extends string, V> = M extends CljsMap<any> & { __cljsMap?: infer T }
+  ? ([TagOf<M>] extends [never]
+    ? (Untyped<T> extends true ? M : PersistentArrayMap<Flat<Omit<Exclude<T, undefined>, F> & { [P in F]: V }>>)
+    : F extends keyof TagOf<M>
+      ? ({} extends Pick<TagOf<M>, F>
+        ? Retag<M, Flat<Omit<TagOf<M>, F> & { [P in F]-?: Exclude<TagOf<M>[F], undefined> }>>
+        : M)
+      : Retag<M, Flat<TagOf<M> & { [P in F]: Widen<V> }>>)
+  : Coll;
+// a value's type without its literal: nil's any (first: without
+// strictNullChecks, it's of any type), a keyword's any keyword, a string's,
+// number's or boolean's theirs
+type Widen<V> = IsAny<V> extends true ? any : V extends null | undefined ? any : V extends Keyword<any> ? Keyword<string>
+  : V extends string ? string : V extends number ? number : V extends boolean ? boolean : V;
+// a tagged map's type, any other map's untyped: of an assoc of keys
+// that aren't keywords' literals (or more than :ts-check follows)
+type Loosen<M> = M extends null | undefined ? CljsMap<any> : M extends CljsMap<any> ? ([TagOf<M>] extends [never] ? CljsMap<any> : M) : Coll;
+// (assoc m k v): a nilable tagged map's is the map's, as though it weren't
+// nil, nil's a literal's
+type Assoc<M, K, V> = IsAny<M> extends true ? Coll
+  : [M] extends [null | undefined] ? Assoc<PersistentArrayMap<{}>, K, V>
+  : K extends Keyword<infer F> ? (string extends F ? Loosen<NonNullable<M>> : Assoc1<NonNullable<M>, F, V>)
+  : Loosen<NonNullable<M>>;
+// map M without key F: of a tagged map's, F may be left out (as it may be
+// assoc'ed again); a literal's without F; nil's nil
+type Dissoc1<M, F extends string> = M extends null | undefined ? M
+  : M extends CljsMap<any> & { __cljsMap?: infer T }
+    ? ([TagOf<M>] extends [never]
+      ? (Untyped<T> extends true ? M : PersistentArrayMap<Flat<Omit<Exclude<T, undefined>, F>>>)
+      : F extends keyof TagOf<M>
+        ? ({} extends Pick<TagOf<M>, F> ? M : Retag<M, Flat<Omit<TagOf<M>, F> & { [P in F]?: TagOf<M>[F] }>>)
+        : M)
+    : Coll;
+type Dissoc<M, K> = IsAny<M> extends true ? Coll
+  : K extends Keyword<infer F> ? (string extends F ? Loosen<M> : Dissoc1<M, F>)
+  : Loosen<M>;
+// a requirement a key K of map M, which may be nil (any key of nil), fails
+// as CheckKey: of a union of keywords, when any of them does
+type CheckMapKey<M, K> = [M] extends [null | undefined] ? unknown
+  : AllOf<K extends any ? Failing<CheckKey<NonNullable<M>, K>> : never>;
+// a variadic call's rest args (prim_seq of an array of them), which keep
+// their types for assoc's and dissoc's rest keys and values
+type RestArgs<A extends any[]> = IndexedSeq & { __cljsArgs?: A };
+// rest keys and values kvs of an assoc to M: M with each of them
+type AssocAll<M, A> = A extends [infer K, infer V, ...infer R] ? AssocAll<Assoc<M, K, V>, R> : M;
+type DissocAll<M, A> = A extends [infer K, ...infer R] ? DissocAll<Dissoc<M, K>, R> : M;
+type KeyName<K> = K extends Keyword<infer F> ? `:${F}` : "key";
+// a requirement a rest key or value of an assoc to M fails as CheckMapKey
+// or CheckVal, under its key's name
+type CheckPairs<M, A> = A extends [infer K, infer V, ...infer R]
+  ? ((CheckMapKey<M, K> & CheckVal<M, K, V>) extends infer E
+    ? (unknown extends E ? CheckPairs<M, R> : { [P in KeyName<K>]: E })
+    : never)
+  : unknown;
+type CheckKeys<M, A> = A extends [infer K, ...infer R]
+  ? (CheckMapKey<M, K> extends infer E ? (unknown extends E ? CheckKeys<M, R> : { [P in KeyName<K>]: E }) : never)
+  : unknown;
+// path KS's keys: a vector literal's or [tuple ...] tag's, by position (of
+// a union of them, each's), else none (any[]: a vector that isn't a literal,
+// a seq, nil), which assoc-in and update-in don't check or type
+type PathKeys<KS> = IsAny<KS> extends true ? any[]
+  : KS extends { __cljsTuple?: infer P } ? (unknown extends P ? any[] : Exclude<P, undefined>) : any[];
+// the map at key K of map M, where assoc-in and update-in go on: nil of nil
+// and of a key a literal's map doesn't have (which they create a map for)
+type Inner<M, K> = [M] extends [null | undefined] ? null
+  : K extends Keyword<infer F>
+    ? (NonNullable<M> extends CljsMap<any> & { __cljsMap?: infer T }
+      ? ([TagOf<NonNullable<M>>] extends [never]
+        ? (Untyped<T> extends true ? any : F extends keyof Exclude<T, undefined> ? Exclude<T, undefined>[F] : null)
+        : LookupK<NonNullable<M>, K>)
+      : LookupK<NonNullable<M>, K>)
+    : LookupK<NonNullable<M>, K>;
+// map M with value V at path P (assoc-in): each map on the path assoc'ed
+type AssocIn<M, P, V> = P extends [infer K] ? Assoc<M, K, V>
+  : P extends [infer K, ...infer R] ? Assoc<M, K, AssocIn<Inner<M, K>, R, V>>
+  : IsAny<M> extends true ? Coll : Loosen<M>;
+// a requirement a key of path P of map M fails as CheckMapKey, under its
+// key's name, as does a value on it that isn't a map's, which assoc-in
+// can't go on in
+type CheckPath<M, P> = P extends [infer K, ...infer R]
+  ? (CheckMapKey<M, K> extends infer E
+    ? (unknown extends E
+      ? (R extends [] ? unknown
+        : Scalar<Inner<M, K>> extends true ? { [Q in KeyName<K>]: { "is not a map, its type is": Inner<M, K> } }
+        : CheckPath<Inner<M, K>, R>)
+      : { [Q in KeyName<K>]: E })
+    : never)
+  : unknown;
+// whether a value, nil aside, is a string, number, boolean or keyword
+type Scalar<T> = IsAny<T> extends true ? false : [NonNullable<T>] extends [never] ? false
+  : [NonNullable<T>] extends [string | number | boolean | bigint | symbol | Keyword<string>] ? true : false;
+// a requirement value V at path P of map M fails as CheckVal of its last key
+type CheckPathVal<M, P, V> = P extends [infer K] ? CheckVal<M, K, V>
+  : P extends [infer K, ...infer R] ? CheckPathVal<Inner<M, K>, R, V>
+  : unknown;
+// assoc-in and update-in, whose paths' keys are checked and typed as
+// assoc's are, key by key
+// of a union of paths (KS of either of two literals), what any of them fails
+type Failing<E> = unknown extends E ? never : E;
+type AllOf<E> = [E] extends [never] ? unknown : E;
+type CheckPaths<M, PU> = AllOf<PU extends any ? Failing<CheckPath<M, PU>> : never>;
+type CheckPathVals<M, PU, V> = AllOf<PU extends any ? Failing<CheckPathVal<M, PU, V>> : never>;
+type AssocInFn = (<M, KS, V>(m: M, ks: KS & CheckPaths<M, PathKeys<KS>>,
+  v: V & CheckPathVals<M, PathKeys<KS>, V>) => AssocIn<M, PathKeys<KS>, V>) & Arities<Coll> & { [k: string]: any };
+type UpdateInArity = <M, KS, G>(m: M, ks: KS & CheckPaths<M, PathKeys<KS>>,
+  f: G & CheckPathVals<M, PathKeys<KS>, Ret<G>>, ...args: any[]) => AssocIn<M, PathKeys<KS>, Ret<G>>;
+type UpdateInFn = ((...args: any[]) => Coll) & {
+  cljs$core$IFn$_invoke$arity$3: UpdateInArity;
+  cljs$core$IFn$_invoke$arity$4: UpdateInArity;
+  cljs$core$IFn$_invoke$arity$5: UpdateInArity;
+  cljs$core$IFn$_invoke$arity$6: UpdateInArity;
+  cljs$core$IFn$_invoke$arity$variadic: UpdateInArity;
+  [k: string]: any;
+};
+// assoc, dissoc and update, whose keys a tagged map must have (CheckMapKey)
+// and values be of their keys' types (CheckVal, of update's function's
+// result), and whose results are typed (Assoc, Dissoc); their calls of more
+// keys than these arities take are of a tagged map's type, else untyped
+type AssocFn = ((...args: any[]) => Coll) & {
+  cljs$core$IFn$_invoke$arity$3<M, K, V>(m: M, k: K & CheckMapKey<M, K>, v: V & CheckVal<M, K, V>): Assoc<M, K, V>;
+  cljs$core$IFn$_invoke$arity$5<M, K, V, K2, V2>(m: M, k: K & CheckMapKey<M, K>, v: V & CheckVal<M, K, V>,
+    k2: K2 & CheckMapKey<M, K2>, v2: V2 & CheckVal<M, K2, V2>): Assoc<Assoc<M, K, V>, K2, V2>;
+  cljs$core$IFn$_invoke$arity$variadic<M, K, V, K2, V2, A extends any[]>(m: M, k: K & CheckMapKey<M, K>, v: V & CheckVal<M, K, V>,
+    k2: K2 & CheckMapKey<M, K2>, v2: V2 & CheckVal<M, K2, V2>, kvs: RestArgs<A> & CheckPairs<M, A>): AssocAll<M, [K, V, K2, V2, ...A]>;
+  [k: string]: any;
+};
+type DissocFn = ((...args: any[]) => Coll) & {
+  cljs$core$IFn$_invoke$arity$1<M>(m: M): M;
+  cljs$core$IFn$_invoke$arity$2<M, K>(m: M, k: K & CheckMapKey<M, K>): Dissoc<M, K>;
+  cljs$core$IFn$_invoke$arity$variadic<M, K, A extends any[]>(m: M, k: K & CheckMapKey<M, K>, ks: RestArgs<A> & CheckKeys<M, A>): DissocAll<M, [K, ...A]>;
+  [k: string]: any;
+};
+type UpdateFn = ((...args: any[]) => Coll) & {
+  cljs$core$IFn$_invoke$arity$3<M, K, G>(m: M, k: K & CheckMapKey<M, K>, f: G & CheckVal<M, K, Ret<G>>): Assoc<M, K, Ret<G>>;
+  cljs$core$IFn$_invoke$arity$4<M, K, G>(m: M, k: K & CheckMapKey<M, K>, f: G & CheckVal<M, K, Ret<G>>, x: any): Assoc<M, K, Ret<G>>;
+  cljs$core$IFn$_invoke$arity$5<M, K, G>(m: M, k: K & CheckMapKey<M, K>, f: G & CheckVal<M, K, Ret<G>>, x: any, y: any): Assoc<M, K, Ret<G>>;
+  cljs$core$IFn$_invoke$arity$6<M, K, G>(m: M, k: K & CheckMapKey<M, K>, f: G & CheckVal<M, K, Ret<G>>, x: any, y: any, z: any): Assoc<M, K, Ret<G>>;
+  cljs$core$IFn$_invoke$arity$variadic<M, K, G>(m: M, k: K & CheckMapKey<M, K>, f: G & CheckVal<M, K, Ret<G>>, ...more: any[]): Assoc<M, K, Ret<G>>;
+  [k: string]: any;
+};
 // what a literal's values infer as, keeping literal types ("box", 1, true)
 type Literal = string | number | boolean | bigint | symbol | null | undefined | object;
 type Flat<T> = { [K in keyof T]: T[K] } & {};
@@ -525,13 +695,15 @@ export type Core = {
   interpose: SeqFn;
   into: CljsFn<Coll>;
   conj: CljsFn<Coll>;
-  assoc: CljsFn<Coll>;
-  dissoc: CljsFn<Coll>;
+  // a variadic call's rest args
+  prim_seq: { cljs$core$IFn$_invoke$arity$2<A extends Literal[]>(a: [...A], i: any): RestArgs<A> } & CljsFn<Seq>;
+  assoc: AssocFn;
+  dissoc: DissocFn;
   merge: CljsFn<Coll>;
   merge_with: CljsFn<Coll>;
-  update: CljsFn<Coll>;
-  assoc_in: CljsFn<Coll>;
-  update_in: CljsFn<Coll>;
+  update: UpdateFn;
+  assoc_in: AssocInFn;
+  update_in: UpdateInFn;
   select_keys: CljsFn<Coll>;
   zipmap: CljsFn<Coll>;
   group_by: CljsFn<Coll>;
