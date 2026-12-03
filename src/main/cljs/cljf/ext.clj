@@ -101,8 +101,9 @@
   [macro name]
   (when-not (and (simple-symbol? name) (re-matches #"[A-Za-z_$][\w$]*" (str name))
                  ;; TypeScript's own types and reserved words, which a typedef
-                 ;; or a .d.ts type can't be named, and a tag's keyword, uuid and collections
+                 ;; or a .d.ts type can't be named, and a tag's operators, keyword, uuid and collections
                  (not ('#{any unknown never void undefined null object string number boolean bigint symbol keyword uuid vector seq set
+                          or and fn ts opt js if-nil tuple
                           break case catch class const continue debugger default delete do else enum
                           export extends false finally for function if implements import in instanceof
                           interface let new package private protected public return static super switch

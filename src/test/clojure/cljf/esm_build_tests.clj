@@ -1366,7 +1366,7 @@
           src      (doto (io/file dir "src") .mkdirs)
           source   (fn [code]
                      (into {} [(write-source! src 'test.tags
-                                 (str "(ns test.tags (:require [\"my-pkg\" :as my-pkg] [\"./shapes.js\" :as shapes]))\n" code)
+                                 (str "(ns test.tags (:require [\"my-pkg\" :as my-pkg] [\"./shapes.js\" :as shapes] [goog.date :as gdate]))\n" code)
                                  (- (System/currentTimeMillis) 60000))]))
           _        (spit (io/file src "shapes.js") "export class Circle { constructor() { this.r = 1; } }\n")
           _        (spit (io/file src "shapes.d.ts") "export class Circle { r: number }\n")
@@ -1509,6 +1509,20 @@
                          [(assoc-in m [:n] 2) (assoc-in m [:v 0] 1) (assoc-in m [:m :x] 1)
                           (assoc-in m [:n :x] 1)
                           (update-in m [:s :x] str)])"))))
+      (testing "[and A B] of map types has the keys of both, narrowed where they share one, and is closed when one
+                of them is; an export of a goog shim is a type name, of its alias too"
+        (is (= [[8 "TS2345"] [9 "TS2345"] [10 "TS2345"] [12 "TS2322"]]
+               (build "(defalias Item {:item-id uuid :item-type [or :file :folder] :created [opt goog.date/UtcDateTime]})
+                       (defalias File [and Item {:item-type :file :data {:file-type [or :board :page] & any}}])
+                       (defalias Wide [and File {:b string :u [opt gdate/UtcDateTime]}])
+                       (defn item-id [^[Item] i] (:item-id i))
+                       (defn f [^[File] file ^[Wide] w]
+                         [(item-id file) (:anything (:data file)) (.getTime (:created file)) (:item-id w) (.getTime (:u w))
+                          (:moed file)
+                          (assoc-in file [:data :file-type] :brd)
+                          (assoc file :item-type :folder)])
+                       (defn g ^[File] [] {:item-id (random-uuid) :item-type :file :data {:file-type :board}})
+                       (defn h ^[File] [] {:item-id (random-uuid) :item-type :folder :data {:file-type :board}})"))))
       (testing "[tuple A B] is a vector of A or B: a vector literal is checked position by position, another vector
                 as a collection of either"
         (is (= [[6 "TS1360"] [7 "TS1360"] [8 "TS1360"] [9 "TS1360"] [10 "TS1360"]]

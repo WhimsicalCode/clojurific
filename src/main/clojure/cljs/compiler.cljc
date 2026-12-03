@@ -796,7 +796,7 @@
   a .d.ts type can't be named, and a tag's operators, keyword, uuid and
   collections."
   '#{any unknown never void undefined null object string number boolean bigint symbol keyword uuid vector seq set
-     or fn ts ? opt js for if-nil tuple
+     or and fn ts ? opt js for if-nil tuple
      break case catch class const continue debugger default delete do else enum
      export extends false finally function if implements import in instanceof
      interface let new package private protected public return static super switch
@@ -820,8 +820,9 @@
      js/Name, or alias/Name of an npm require), with arguments it applies a
      generic ([Map string number]); [or a b] is a union, [fn [a b] r] a
      function, a map a ClojureScript map's type of its keywords' values
-     ({:mode string :size [? number]}, & any allowing others), [js {:x
-     number}] a JavaScript object's, [ts \"...\"] TypeScript as is. [? T] is a
+     ({:mode string :size [? number]}, & any allowing others), [and a b]
+     an intersection (a map type's keys and another's), [js {:x number}] a
+     JavaScript object's, [ts \"...\"] TypeScript as is. [? T] is a
      T or nil, as a map's value a key that may be left out too, and [opt T] a
      map's key that may be left out, but isn't nil. keyword is any keyword, uuid a UUID, [vector T],
      [seq T] and [set T] a collection of T's. nil is null,
@@ -841,6 +842,7 @@
                      (if (= ns ana/*cljs-ns*)
                        (name sym)
                        (str "import(" (pr-str (esm-ns-path ana/*cljs-ns* ns)) ")." (name sym)))))
+           goog? #(or (= "goog" %) (string/starts-with? % "goog."))
            tname (fn [sym]
                    (let [ns (namespace sym)
                          lib (when (and ns (not= "js" ns)) (ana/resolve-ns-alias env ns nil))]
@@ -848,6 +850,14 @@
                        (and (nil? ns) (contains? *ts-type-params* sym)) (name sym)
                        (nil? ns) (or (alias (-> env :ns :name) sym) (name sym))
                        (= "js" ns) (name sym)
+                       ;; an export of a Closure Library namespace's shim
+                       ;; (goog.date/UtcDateTime, or of its alias), typed by
+                       ;; its .d.ts
+                       (some goog? [ns (str lib)])
+                       (let [gns (if (goog? (str lib)) (str lib) ns)]
+                         (if (contains? (esm-goog-shim-exports gns ana/*cljs-ns*) (name sym))
+                           (str "import(" (pr-str (esm-ns-path ana/*cljs-ns* (symbol gns))) ")." (name sym))
+                           (bad sym)))
                        (and lib (contains? (::ana/namespaces @env/*compiler*) lib))
                        (or (alias lib sym) (bad sym))
                        (and lib (ana/node-module-dep? lib) (nil? (second (ana/lib&sublib lib)))
@@ -893,7 +903,7 @@
                      (= 'keyword x) "CljfKeyword<string>"
                      (= 'uuid x) "CljfUUID"
                      ('#{vector seq set} x) "CljfColl<any>"
-                     (symbol? x) (if ('#{or fn ts ? opt js for if-nil tuple} x) (bad x) (tname x))
+                     (symbol? x) (if ('#{or and fn ts ? opt js for if-nil tuple} x) (bad x) (tname x))
                      ;; a ClojureScript map's, open (& any: other keys may be
                      ;; looked up) or not
                      (map? x) (case (get x '& ::closed)
@@ -904,6 +914,9 @@
                      (let [[h & args] x]
                        (case h
                          or (if args (str "(" (string/join " | " (map ty args)) ")") (bad x))
+                         ;; of map types, their keys (narrowed where they
+                         ;; share one), closed when one of them is
+                         and (if args (str "(" (string/join " & " (map ty args)) ")") (bad x))
                          fn (str "(" (fnty ty x args) ")")
                          ;; a generic function: <T extends bound>(p0: T) => R
                          for (let [[binds f] args]
