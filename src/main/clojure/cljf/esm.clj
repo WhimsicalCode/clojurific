@@ -452,14 +452,19 @@
   arguments against, the keywords of vars defined as one, which it types
   them and the vars defined as them by, vars defined as JavaScript values,
   called directly, its cljf.ext/defalias types and its multimethods'
-  dispatch values' types, which their defmethods are checked against."
+  dispatch values' types, which their defmethods are checked against, and
+  the union variants their defmethods' params are typed by, as are the
+  key paths of the params the fns reading one read, which those are of,
+  and its cljf.ext/defunion-by unions' paths, which those read."
   [ns-analysis]
-  (into {:cljf.esm/ts-aliases  (:cljf.esm/ts-aliases ns-analysis)
-         :cljf.esm/ts-dispatch (:cljf.esm/ts-dispatch ns-analysis)}
+  (into {:cljf.esm/ts-aliases           (:cljf.esm/ts-aliases ns-analysis)
+         :cljf.esm/ts-by-unions         (:cljf.esm/ts-by-unions ns-analysis)
+         :cljf.esm/ts-dispatch          (:cljf.esm/ts-dispatch ns-analysis)
+         :cljf.esm/ts-dispatch-variants (:cljf.esm/ts-dispatch-variants ns-analysis)}
     (map (fn [[sym v]]
            [sym (-> (select-keys v [:fn-var :variadic? :max-fixed-arity :dynamic
                                     :protocol-symbol :protocol :cljf.esm/ts-returns :cljf.esm/ts-params
-                                    :cljf.esm/ts-keyword :cljf.esm/js-value])
+                                    :cljf.esm/ts-keyword :cljf.esm/js-value :cljf.esm/ts-reads])
                     ;; arities, param names differ between compiles (gensyms)
                     (assoc :arities (map count (:method-params v))))]))
     (:defs ns-analysis)))

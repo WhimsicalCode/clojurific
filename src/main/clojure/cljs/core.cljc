@@ -3046,6 +3046,87 @@
                  (var-tag (core/ffirst body))))))))))
 
 #?(:clj
+   (core/defn- ts-dispatch-variant
+     "For :ts-check, of multimethod dispatch fn dispatch-fn, {:arg i :ns ns
+     :union U} when it returns the keyword a cljf.ext/defunion-by union U
+     (named in namespace ns) tells its maps apart by, of the multimethod's
+     i'th argument: a var whose body only reads the union's path of its
+     param tagged ^[U] (cljs.analyzer/ts-reads), or a fn whose body is a
+     call of one with a param of its own there. nil for any other."
+     [env dispatch-fn]
+     (core/let [nss    (::ana/namespaces @env/*compiler*)
+                reader (core/fn [sym]
+                         (core/when (core/and (core/symbol? sym) (core/not (core/contains? (:locals env) sym)))
+                           (core/let [info   (try (ana/resolve-var env sym nil) (catch Exception _ nil))
+                                      [i path] (:cljf.esm/ts-reads info)
+                                      tag    (core/when i (core/some-> (:cljf.esm/ts-params info) core/vals core/first (core/get i)))
+                                      u      (core/when (core/and (core/vector? tag) (core/= 1 (core/count tag)) (core/symbol? (core/first tag)))
+                                               (core/first tag))
+                                      uns    (core/when u
+                                               (core/if-let [a (core/namespace u)]
+                                                 (ana/resolve-ns-alias {:ns (core/get nss (:ns info))} a nil)
+                                                 (:ns info)))]
+                             (core/when (core/and uns (core/= path (core/get-in nss [uns :cljf.esm/ts-by-unions (core/symbol (core/name u)) :by])))
+                               {:arg i :ns (:ns info) :union u}))))]
+       (core/cond
+         (core/symbol? dispatch-fn) (reader dispatch-fn)
+
+         (core/and (core/seq? dispatch-fn) ('#{fn fn* cljs.core/fn} (core/first dispatch-fn)))
+         (core/let [decl  (core/rest dispatch-fn)
+                    fname (core/when (core/symbol? (core/first decl)) (core/first decl))
+                    [params & body] (if fname (core/rest decl) decl)
+                    ;; the fn's name and the symbols its params bind
+                    bound (core/conj (core/set (core/filter core/symbol? (tree-seq core/coll? core/seq params))) fname)]
+           (core/when (core/and (core/vector? params) (core/= 1 (core/count body)) (core/seq? (core/first body))
+                                (core/not (bound (core/ffirst body))))
+             (core/let [[f & args] (core/first body)
+                        fixed (core/vec (core/take-while #(core/not= '& %) params))]
+               (core/when-let [{:keys [arg] :as v} (reader f)]
+                 (core/let [p (core/nth (core/vec args) arg nil)
+                            j (core/when (core/symbol? p) (core/first (core/keep-indexed #(core/when (core/= p %2) %1) fixed)))]
+                   (core/when j (core/assoc v :arg j)))))))))))
+
+#?(:clj
+   (core/defn- ts-variant-params
+     "For :ts-check, defmethod's fn-tail with the param of each arity at the
+     dispatch fn's union's index (ts-dispatch-variant) given its variant of
+     keyword dispatch-val, ^[U dispatch-val], unless it has a tag."
+     [env multifn dispatch-val fn-tail]
+     (core/or
+       (core/when (core/and (:ts-check (:options @env/*compiler*)) (core/symbol? multifn))
+         (core/let [info (try (ana/resolve-var env multifn nil) (catch Exception _ nil))
+                    ;; a keyword, or a var of one (cljs.analyzer's :cljf.esm/ts-keyword)
+                    dispatch-val (if (core/and (core/symbol? dispatch-val) (core/not (core/contains? (:locals env) dispatch-val)))
+                                   (:cljf.esm/ts-keyword (try (ana/resolve-var env dispatch-val nil) (catch Exception _ nil)))
+                                   dispatch-val)
+                    {:keys [arg ns union default]}
+                    (core/when (:name info)
+                      (core/get-in @env/*compiler* [::ana/namespaces (:ns info) :cljf.esm/ts-dispatch-variants
+                                                    (core/symbol (core/name (:name info)))]))
+                    t    (core/when (core/and union (core/keyword? dispatch-val) (core/not= default dispatch-val))
+                           (@#'comp/ts-var-type env {:ns ns} [union dispatch-val]))
+                    tag  (core/fn [params]
+                           (core/let [p (core/when (core/< arg (core/count (core/take-while #(core/not= '& %) params)))
+                                          (core/nth params arg))]
+                             (if (core/and (core/or (core/symbol? p) (core/map? p))
+                                           (core/not (core/contains? (core/meta p) :param-tags))
+                                           (core/not (core/contains? (core/meta p) :tag)))
+                               (core/assoc params arg (core/vary-meta p core/assoc :param-tags ['ts t]))
+                               params)))]
+           (core/when t
+             (core/let [[fname & more :as tail] fn-tail
+                        named (core/symbol? fname)
+                        arities (if named more tail)
+                        arities (if (core/vector? (core/first arities))
+                                  (core/cons (tag (core/first arities)) (core/rest arities))
+                                  (core/map #(if (core/and (core/seq? %) (core/vector? (core/first %)))
+                                               (core/with-meta (core/cons (tag (core/first %)) (core/rest %)) (core/meta %))
+                                               %)
+                                    arities))]
+               (if named (core/cons fname arities) arities)))))
+       fn-tail)))
+
+#?(:clj
    (core/defn- ts-record-dispatch!
      "For :ts-check, records multimethod mm-name's dispatch values' type tag
      in its namespace (:cljf.esm/ts-dispatch): its dispatch fn's return type
@@ -3059,7 +3140,19 @@
                                            (core/or (core/keyword? default) (core/nil? default)))
                         (ts-dispatch-tag env dispatch-fn))]
          (swap! env/*compiler* update-in [::ana/namespaces (core/-> env :ns :name) :cljf.esm/ts-dispatch]
-           (core/fn [m] (if tag (core/assoc m n (core/conj tag default)) (core/dissoc m n))))))))
+           (core/fn [m] (if tag (core/assoc m n (core/conj tag default)) (core/dissoc m n))))
+         ;; its methods' params' variant (ts-variant-params), of a default
+         ;; that's a keyword, nil or a var of a keyword, which defmethod compares
+         ;; theirs with
+         (core/let [default (if (core/and (core/symbol? default) (core/not (core/contains? (:locals env) default)))
+                              (core/let [k (:cljf.esm/ts-keyword (try (ana/resolve-var env default nil) (catch Exception _ nil)))]
+                                (if (core/keyword? k) k false))
+                              default)
+                    v (core/when (core/and (core/not (core/contains? options :hierarchy))
+                                           (core/or (core/keyword? default) (core/nil? default)))
+                        (ts-dispatch-variant env dispatch-fn))]
+           (swap! env/*compiler* update-in [::ana/namespaces (core/-> env :ns :name) :cljf.esm/ts-dispatch-variants]
+             (core/fn [m] (if v (core/assoc m n (core/assoc v :default default)) (core/dissoc m n)))))))))
 
 #?(:clj
    (core/defn- ts-dispatch-val
@@ -3131,7 +3224,7 @@
   [multifn dispatch-val & fn-tail]
   `(-add-method ~(with-meta multifn {:tag 'cljs.core/MultiFn})
      ~(do #?(:clj (ts-dispatch-val &env multifn dispatch-val) :cljs dispatch-val))
-     (fn ~@fn-tail)))
+     (fn ~@(do #?(:clj (ts-variant-params &env multifn dispatch-val fn-tail) :cljs fn-tail)))))
 
 (core/defmacro time
   "Evaluates expr and prints the time it took. Returns the value of expr."

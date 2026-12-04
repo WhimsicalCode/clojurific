@@ -3329,7 +3329,7 @@
                          (swap! env/*compiler* update-in [::ana/namespaces (:name ast)]
                            dissoc :cljf.esm/ts-aliases :cljf.esm/ts-alias-lines
                            :cljf.esm/ts-unions :cljf.esm/ts-by-unions :cljf.esm/ts-union-members
-                           :cljf.esm/ts-dispatch)
+                           :cljf.esm/ts-dispatch :cljf.esm/ts-dispatch-variants)
                          (emit ast)
                          (recur (rest forms) ns-name (into deps (:deps ast))))
 

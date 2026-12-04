@@ -253,6 +253,8 @@
                          (let [v (get x (first path))]
                            (when (some? v) (walk ns v (rest path) seen))))
               (and (vector? x) (= 1 (count x))) (walk ns (first x) path seen)
+              ;; a defunion-by's: its fallback's
+              (and (vector? x) (= 'CljfByUnion (first x))) (walk ns (nth x 2 nil) path seen)
               (and (vector? x) (= 'and (first x)))
               (let [ks (into #{} (keep #(walk ns % path seen)) (rest x))]
                 (when (= 1 (count ks)) (first ks)))
@@ -273,9 +275,11 @@
     (extend-union b.o.m/ObjectType ot-link)
 
   Adds variants to a defunion-by's union: each member is a defalias whose
-  tag has one keyword at the union's path.
+  tag has one keyword at the union's path, or another defunion-by, whose
+  fallback's keyword there is that of all its variants.
 
     (extend-union b.o.m/Object Shape)
+    (extend-union items.m/Item b.o.m/Object)
 
   Emits no code. Without :ts-check, and in Clojure loading a .cljc file, it
   does nothing."

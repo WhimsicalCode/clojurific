@@ -2385,6 +2385,69 @@
                         (some #(re-find #"(?:extend-union|defunion-by) [^\n]*" (str (ex-message %)))
                               (take-while some? (iterate ex-cause e))))))))))))
 
+(deftest ts-check-by-union-methods
+  (if-not test-tsc
+    (println "ts-check-by-union-methods skipped: no TypeScript (set CLJF_TEST_NODE_MODULES)")
+    (let [dir      (temp-dir)
+          src      (doto (io/file dir "src") .mkdirs)
+          lib      (str "(ns test.bm-lib (:require [cljf.ext :refer [defalias defunion defunion-by extend-union]]))\n"
+                        "(defunion Kind) (extend-union Kind :a :b :c)\n"
+                        "(defalias Base {:t :o :data {:kind Kind & any} & any}) (defunion-by Obj [:data :kind] Base)\n"
+                        "(defalias A [and Base {:data {:kind :a :size number}}]) (defalias B [and Base {:data {:kind :b :name string}}])\n"
+                        "(extend-union Obj A B)\n"
+                        "(defn kind ^[Kind] [^[Obj] o] (get-in o [:data :kind]))\n"
+                        "(defn id ^[string] [^[Obj] o] (:id o))\n"
+                        "(defmulti m kind) (defmulti m2 (fn [_db o] (kind o))) (defmulti m3 (fn [o] (get-in o [:data :kind])))\n"
+                        ;; a union of others, told apart at another path
+                        "(defunion-by Outer [:t]) (extend-union Outer Obj) (defn t ^[keyword] [^[Outer] x] (:t x)) (defmulti mo t)\n"
+                        ;; get and ->, not a get with a default; a default of a var of a keyword
+                        "(defn t2 ^[keyword] [^[Outer] x] (get x :t)) (defmulti mo2 t2)\n"
+                        "(defn t3 ^[keyword] [^[Outer] x] (get x :t :o)) (defmulti mo3 t3)\n"
+                        "(defn kind2 ^[Kind] [^[Obj] o] (-> o :data :kind)) (defmulti m4 kind2)\n"
+                        "(def fb :a) (defmulti m6 kind :default fb)\n")
+          ;; a get of its own
+          lib2     (str "(ns test.bm-lib2 (:refer-clojure :exclude [get]) (:require [test.bm-lib :as lib]))\n"
+                        "(defn get [_ _] :o) (defn t ^[keyword] [^[lib/Outer] x] (get x :t)) (defmulti m t)\n")
+          uses     (string/join "\n"
+                     ["(ns test.bm (:require [test.bm-lib :as lib] [test.bm-lib2 :as lib2]))"
+                      "(defn num ^[number] [^[number] x] x) (def kb :b)"
+                      "(defmethod lib/m :a [o] (num (:size (:data o))))"
+                      "(defmethod lib/m :b [o] (num (:name (:data o))))"
+                      "(defmethod lib/m2 :b [_db o] (num (:name (:data o))))"
+                      "(defmethod lib/m kb [o] (num (:name (:data o))))"
+                      "(defmethod lib/m :default [o] (num (:name (:data o))))"
+                      "(defmethod lib/m :b [^[any] o] (num (:name (:data o))))"
+                      "(defmethod lib/m3 :b [o] (num (:name (:data o))))"
+                      "(defmethod lib/m :b ([o] (num (:name (:data o)))) ([o _] o))"
+                      "(defmethod lib/m :b named [{{n :name} :data}] (num n))"
+                      "(defn only-b [^[lib/Obj :b] o] o) (defmethod lib/mo :o [x] (only-b x))"
+                      "(defmethod lib/mo :o [x] (lib/kind x))"
+                      "(defmethod lib/mo2 :o [x] (only-b x))"
+                      "(defmethod lib/mo3 :o [x] (only-b x))"
+                      "(defmethod lib/m4 :b [o] (num (:name (:data o))))"
+                      "(defmethod lib/m6 lib/fb [o] (only-b o))"
+                      "(defmethod lib2/m :o [x] (only-b x))"
+                      "(defmethod lib/m6 :b [o] (num (:name (:data o))))"])
+          warnings (atom [])]
+      (binding [esm/*generated-sources* (into {} [(write-source! src 'test.bm uses (System/currentTimeMillis))
+                                                  (write-source! src 'test.bm-lib lib (System/currentTimeMillis))
+                                                  (write-source! src 'test.bm-lib2 lib2 (System/currentTimeMillis))])
+                ana/*cljs-warning-handlers* [(fn [type env extra]
+                                               (when (= :ts-check type)
+                                                 (swap! warnings conj [(:line env) (:message extra)])))]]
+        (esm/build {:main 'test.bm :output-dir (str (io/file dir "out")) :watch-dirs [(str src)]
+                    :ts-check {:tsc test-tsc}}))
+      (testing "a defmethod's param is its dispatch value's variant of a cljf.ext/defunion-by union when the
+                multimethod dispatches on a fn that only reads the union's path of its param tagged with it, or on a
+                fn calling one with that param: of a keyword or a var of one, not of the default, nor of a param with
+                its own tag, nor of a dispatch fn that reads the path of an untagged param, with a get of its own or a
+                get with a default value. A defunion-by is another's variant of its fallback's keyword at the other's
+                path, as all of its variants"
+        (is (= [[4 "TS1360"] [5 "TS1360"] [6 "TS1360"] [10 "TS1360"] [11 "TS1360"] [12 "TS1360"] [14 "TS1360"]
+                [16 "TS1360"] [19 "TS1360"]]
+               (mapv (fn [[line message]] [line (re-find #"TS\d+" message)]) (sort @warnings)))
+            (pr-str @warnings))))))
+
 (deftest ts-check-watch-by-unions
   (if-not test-tsc
     (println "ts-check-watch-by-unions skipped: no TypeScript (set CLJF_TEST_NODE_MODULES)")
@@ -2423,6 +2486,47 @@
                 (is (= 4 (:checked checked)))
                 ;; of the lookup's two branches, its protocol method's and get's
                 (is (= [[2 "TS2322"] [2 "TS2322"]] (lines checked)) (pr-str (:problems checked)))))
+            (finally
+              (future-cancel watch))))))))
+
+(deftest ts-check-watch-by-union-methods
+  (if-not test-tsc
+    (println "ts-check-watch-by-union-methods skipped: no TypeScript (set CLJF_TEST_NODE_MODULES)")
+    (let [dir    (temp-dir)
+          src    (doto (io/file dir "src" "u") .mkdirs)
+          now    (System/currentTimeMillis)
+          file   #(io/file src (str % ".cljs"))
+          write! (fn [n source ms] (spit (file n) source) (.setLastModified (file n) ms))
+          ;; u.x's methods are typed by u.a's union through u.r's reader and u.m's defmulti, requiring neither
+          a-src  #(str "(ns u.a (:require [cljf.ext :refer [defalias defunion-by extend-union]]))\n"
+                       "(defunion-by U " % ") (defalias V {:k :v :j :v :n string}) (extend-union U V)\n")
+          events (atom [])
+          wait   (fn [pred]
+                   (loop [n 0]
+                     (or (some #(when (pred %) %) @events)
+                         (when (< n 1800) (Thread/sleep 100) (recur (inc n))))))]
+      (write! "a" (a-src "[:k]") (- now 60000))
+      (write! "r" "(ns u.r (:require [u.a :as a]))\n(defn k ^[keyword] [^[a/U] o] (:k o))\n" (- now 60000))
+      (write! "m" "(ns u.m (:require [u.r :as r]))\n(defmulti m r/k)\n" (- now 60000))
+      (write! "x" "(ns u.x (:require [u.m :as m]))\n(defn num ^[number] [^[number] x] x) (defmethod m/m :v [o] (num (:n o)))\n"
+        (- now 60000))
+      (write! "main" "(ns u.main (:require [u.x]))\n" (- now 60000))
+      (with-redefs [esm/event! (fn [type m] (swap! events conj (assoc m :type type)))]
+        (let [watch (future
+                      (binding [esm/*generated-sources* (into {} (map (fn [n] [(symbol (str "u." n)) (file n)])) ["a" "r" "m" "x" "main"])
+                                *err* (java.io.StringWriter.)]
+                        (esm/watch {:main 'u.main :output-dir (str (io/file dir "out"))
+                                    :watch-dirs [(str (io/file dir "src"))] :esm-repl false
+                                    :ts-check {:tsc test-tsc}})))
+              lines #(sort (map (juxt :line (comp (partial re-find #"TS\d+") :message)) (:problems %)))]
+          (try
+            (is (= [[2 "TS1360"]] (lines (wait #(= "ts-check" (:type %))))))
+            (testing "a recompile changing a cljf.ext/defunion-by's path recompiles the namespaces with methods of
+                      multimethods dispatching on a reader of the old one, whose params it no longer types"
+              (reset! events [])
+              (write! "a" (a-src "[:j]") now)
+              (let [checked (wait #(= "ts-check" (:type %)))]
+                (is (= [] (lines checked)) (pr-str (:problems checked)))))
             (finally
               (future-cancel watch))))))))
 
