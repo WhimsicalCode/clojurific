@@ -1152,6 +1152,13 @@ export default function cljf(options) {
         const pruned = pruneChunks(chunks.map(c => c.code), await summarizeChunks(oxcPath, chunks));
         const pruneMs = Date.now() - start;
         const renames = propertyRenames(pruned.codes);
+        // the target Vite gives Rolldown for this environment, which its own
+        // minifier would use: build.target, unless rolldownOptions.transform
+        // sets one. oxc's compressor otherwise defaults to esnext and rewrites
+        // `a = a || b` as `a ||= b`, which older browsers can't parse.
+        const build = this.environment.config.build;
+        const transform = build.rolldownOptions?.transform;
+        const target = transform && 'target' in transform ? transform.target : build.target;
         const minified = minify && await minifyChunks(
           oxcPath,
           chunks.some(c => c.map) ? resolveFromProject(config.root, '@jridgewell/remapping', 'compose source maps') : null,
@@ -1166,7 +1173,7 @@ export default function cljf(options) {
           }),
           {
             module: true,
-            compress: true,
+            compress: target ? { target } : true,
             mangle: true,
             // the renames apply across chunks, cljs$ properties are the
             // compiler's, only accessed as properties (or quoted)

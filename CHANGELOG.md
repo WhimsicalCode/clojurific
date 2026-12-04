@@ -31,6 +31,7 @@ releases, see its [changelog](https://github.com/clojure/clojurescript/blob/mast
 
 ### Fixed
 
+- The Vite plugin minifies production bundles for the environment's `build.target` (or `rolldownOptions.transform.target`), as Rolldown's own minifier does. It minified for `esnext`, so `a = a || b` became ES2021's `a ||= b` even with `target: 'es2020'`, and browsers the target covers but that lack logical assignment (such as Chrome 80 to 84) failed to parse the bundle with `SyntaxError: Unexpected token '='`.
 - The Vite plugin's release pruning dropped property assignments made through a top-level binding of an existing value, such as `(let [^js p (.-prototype goog.date.DateTime)] (set! (.-toJSON p) ...))`, which compiles to `const p = goog$date.DateTime.prototype; p.toJSON = ...`. Nothing reads the binding, so the assignment was removed with it, although it changes the object the binding refers to. The assignment is now always kept.
 - Integers above 2^53 that transit-cljs reads compared unequal to equal ones: transit-js made them the Closure Library's `goog.math.Long`, not the shim's `cljs.core` extends `IEquiv` and `IHash` to.
 - The Vite plugin's dev server resolves a server environment's imports of the compiler's output once a compile succeeded (the pages' once the first compile finished). A server environment importing its entry as Vite starts, as `@cloudflare/vite-plugin` does a Worker's `main` to read its exports, failed to start because the entry wasn't written yet, or after a failed first compile, instead of waiting for the fix.
