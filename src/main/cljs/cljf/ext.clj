@@ -114,8 +114,9 @@
                     {:name name}))))
 
 (defn- add-alias!
-  "Defines a defalias of tag in the namespace compiled."
-  [env form name tag]
+  "Defines a defalias of tag in the namespace compiled: a generic one of
+  JSDoc @template params template (\"[K=never]\"), when given."
+  [env form name tag & [template]]
   (let [compiler @(requiring-resolve 'cljs.env/*compiler*)]
     ;; for the tags after it, and the module's footer, which emits the
     ;; typedefs (cljs.compiler/emit-esm-footer)
@@ -126,7 +127,8 @@
            (assoc-in [:cljf.esm/ts-alias-lines name] (:line (meta form)))))
     (when-let [aliases (:ts-aliases @(requiring-resolve 'cljs.compiler/*esm*))]
       (swap! aliases assoc name
-        {:tag  tag
+        {:tag      tag
+         :template template
          ;; a tag's vector: a map, a name or a keyword is one alone
          :type (when (:ts-check (:options @compiler))
                  (@(requiring-resolve 'cljs.compiler/ts-type) env (if (vector? tag) tag [tag])))}))))
@@ -184,6 +186,81 @@
       (add-alias! &env &form name ['ts (str i "[keyof " i "]")])))
   nil)
 
+(defn- alias-of
+  "[ns name] of the defalias sym names in namespace ns of the compiler's
+  namespaces, else nil."
+  [namespaces ns sym]
+  (when (symbol? sym)
+    (let [ans (if-let [a (namespace sym)]
+                ((requiring-resolve 'cljs.analyzer/resolve-ns-alias) {:ns (get namespaces ns)} a nil)
+                ns)
+          n   (symbol (name sym))]
+      (when (contains? (get-in namespaces [ans :cljf.esm/ts-aliases]) n)
+        [ans n]))))
+
+(defn- defunion-by* [env form name path fallback]
+  (check-type-name 'defunion-by name)
+  (when-not (and (vector? path) (seq path) (every? keyword? path))
+    (throw (ex-info (str "defunion-by " name ": a path is a vector of keywords, got " (pr-str path)) {:form form})))
+  (when (:ns env)
+    (let [ns       (-> env :ns :name)
+          compiler @(requiring-resolve 'cljs.env/*compiler*)
+          i        (union-interface ns name)]
+      (when (and (some? fallback) (not (alias-of (:cljs.analyzer/namespaces @compiler) ns fallback)))
+        (throw (ex-info (str "defunion-by " name ": " (pr-str fallback) " isn't a defalias' name") {:form form})))
+      (swap! compiler assoc-in [:cljs.analyzer/namespaces ns :cljf.esm/ts-by-unions name] {:by path})
+      (add-alias! env form name
+        ['CljfByUnion ['ts i] (if (some? fallback) fallback ['ts "never"])
+         ['ts (str "[" (apply str (interpose "," (map #(pr-str (subs (str %) 1)) path))) "]")]
+         ['ts "K"]]
+        "[K=never]")))
+  nil)
+
+(defmacro defunion-by
+  "(defunion-by Name path)
+  (defunion-by Name path Fallback)
+
+  Defines an open union of map types for :ts-check, told apart by the
+  keyword at key path path, of their own: a type tag name, as a defalias',
+  whose variants are the defaliases that extend-union adds to it, in this
+  namespace or any other the build compiles, as defunion's keywords. Each
+  variant's tag has one keyword at path. Fallback, a defalias of a map type,
+  is the union's map type of the keywords at path that no variant has (of
+  its own type there, without the variants'), so that the variants can be
+  added a few at a time.
+
+    (defunion-by Object [:data :object-type] ObjectBase)
+    (defalias Shape [and ObjectBase {:data {:object-type :shape ...}}])
+    (extend-union Object Shape)
+
+  [Name k], of a keyword or a union of them k (a [for ...] tag's type param
+  too), is the variants of k's keywords: [Object :shape] is Shape, and of a
+  keyword no variant has, Fallback with it at path.
+
+  Emits no code: with :ts-check, a JSDoc @typedef TypeScript exports from the
+  namespace's module. Clojure loading a .cljc file does nothing with it."
+  ([name path] (defunion-by* &env &form name path nil))
+  ([name path fallback] (defunion-by* &env &form name path fallback)))
+
+(defn- tag-keyword
+  "The keyword at key path path of tag, a type tag of namespace ns: through
+  its maps, its ands' and the defaliases it names, nil when it isn't one."
+  [namespaces ns tag path]
+  (letfn [(walk [ns x path seen]
+            (cond
+              (keyword? x) (when (empty? path) x)
+              (map? x) (when (seq path)
+                         (let [v (get x (first path))]
+                           (when (some? v) (walk ns v (rest path) seen))))
+              (and (vector? x) (= 1 (count x))) (walk ns (first x) path seen)
+              (and (vector? x) (= 'and (first x)))
+              (let [ks (into #{} (keep #(walk ns % path seen)) (rest x))]
+                (when (= 1 (count ks)) (first ks)))
+              :else (when-let [[ans n :as a] (alias-of namespaces ns x)]
+                      (when-not (seen a)
+                        (walk ans (get-in namespaces [ans :cljf.esm/ts-aliases n]) path (conj seen a))))))]
+    (walk ns tag path #{})))
+
 (defmacro extend-union
   "(extend-union Union & members)
 
@@ -195,29 +272,45 @@
     (def ot-link :link)
     (extend-union b.o.m/ObjectType ot-link)
 
+  Adds variants to a defunion-by's union: each member is a defalias whose
+  tag has one keyword at the union's path.
+
+    (extend-union b.o.m/Object Shape)
+
   Emits no code. Without :ts-check, and in Clojure loading a .cljc file, it
   does nothing."
   [union & members]
   (when (and (:ns &env) (:ts-check (:options @@(requiring-resolve 'cljs.env/*compiler*))))
     (let [compiler    @(requiring-resolve 'cljs.env/*compiler*)
+          namespaces  (:cljs.analyzer/namespaces @compiler)
           ns          (-> &env :ns :name)
-          ;; [ns name] of a defunion's name, else nil
-          union-of    (fn [sym]
+          ;; [ns name] of a defunion's (or a defunion-by's) name, else nil
+          union-of    (fn [k sym]
                         (when (symbol? sym)
                           (let [uns (if-let [a (namespace sym)]
                                       ((requiring-resolve 'cljs.analyzer/resolve-ns-alias) &env a nil)
                                       ns)
                                 n   (symbol (name sym))]
-                            (when (contains? (get-in @compiler [:cljs.analyzer/namespaces uns :cljf.esm/ts-unions]) n)
+                            (when (contains? (get-in namespaces [uns k]) n)
                               [uns n]))))
           bad         #(throw (ex-info (str "extend-union " union ": " %) {:form &form}))
-          target      (or (union-of union) (bad (str (pr-str union) " isn't a defunion's name")))
-          ;; a keyword's fqn, or a union's [ns name]
+          target      (or (union-of :cljf.esm/ts-unions union) (union-of :cljf.esm/ts-by-unions union)
+                          (bad (str (pr-str union) " is neither a defunion's nor a defunion-by's name")))
+          by          (get-in namespaces [(first target) :cljf.esm/ts-by-unions (second target) :by])
+          ;; a keyword's fqn, a union's [ns name], or a variant's {:key fqn
+          ;; :alias [ns name]}
           member      (fn [m]
                         (cond
+                          by
+                          (let [a (or (alias-of namespaces ns m)
+                                      (bad (str "a member is a defalias' name, got " (pr-str m))))
+                                k (or (tag-keyword namespaces ns m by)
+                                      (bad (str (pr-str m) " has no keyword at " (pr-str by) " of its own")))]
+                            {:key (subs (str k) 1) :alias a})
+
                           (keyword? m) (subs (str m) 1)
                           (symbol? m)
-                          (or (union-of m)
+                          (or (union-of :cljf.esm/ts-unions m)
                               (let [k (:cljf.esm/ts-keyword ((requiring-resolve 'cljs.analyzer/resolve-var) &env m))]
                                 (when (keyword? k) (subs (str k) 1)))
                               (bad (str (pr-str m) " is neither a var defined as a keyword nor a defunion's name")))

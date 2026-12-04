@@ -26,6 +26,7 @@
   (:require [cljs.analyzer :as ana]
             [cljs.env :as env]
             [cljs.source-map :as sm]
+            [cljs.util :as util]
             [cljs.vendor.clojure.data.json :as json]
             [clojure.java.io :as io]
             [clojure.string :as string])
@@ -254,14 +255,21 @@
                     (apply str))))))))
 
 (defn- unions-dts
-  "Declarations of the cljf.ext/defunions of the build's namespaces (of the
-  compiler's namespaces those it holds, not those that left the build): each
-  union's global interface (cljf.ext/union-interface), whose properties are
-  its keywords, keyed by their fqns, so that the union's type, I[keyof I], is
-  the merged interface's. A union's keywords are those extend-union adds in
-  any of them, its member unions' included (cycles too, which TypeScript's
-  types of each other's interfaces would make any)."
-  [namespaces]
+  "Declarations of the cljf.ext/defunions and defunion-bys of the build's
+  namespaces (of the compiler's namespaces those it holds, not those that
+  left the build): each union's global interface (cljf.ext/union-interface),
+  whose properties are its keywords, keyed by their fqns, so that the union's
+  type, I[keyof I], is the merged interface's. A union's keywords are those
+  extend-union adds in any of them, its member unions' included (cycles too,
+  which TypeScript's types of each other's interfaces would make any). A
+  defunion-by's properties are its variants, the defaliases extend-union
+  adds, keyed by the fqns of their keywords at its path (CljfByUnion), of
+  the namespaces checked, whose copies have their typedefs (another's are
+  its .d.ts's any, which would make the union any: its keyword is the
+  fallback's), and a digest of the defaliases they and the union are made
+  of, so that changing one, which its namespace's dependents don't see,
+  checks every namespace."
+  [namespaces checked]
   (let [iface   #(str "CljfUnion$" (string/replace (str (munge %1)) "." "$") "$" %2)
         unions  (into #{} (for [[ns {:cljf.esm/keys [ts-unions]}] namespaces, n ts-unions] [ns n]))
         direct  (reduce (fn [m [target ms]] (update m target into ms))
@@ -278,7 +286,33 @@
                          (recur more seen kws)
                          (let [ms (direct x)]
                            (recur (into (vec more) (remove string?) ms) (conj seen x) (into kws (filter string?) ms))))
-                       kws)))]
+                       kws)))
+        by-unions (into #{} (for [[ns {:cljf.esm/keys [ts-by-unions]}] namespaces, n (keys ts-by-unions)] [ns n]))
+        ;; of a defalias still defined, in a namespace checked
+        variants (fn [u]
+                   (for [[_ {:cljf.esm/keys [ts-union-members]}] namespaces
+                         m (get ts-union-members u)
+                         :when (and (map? m)
+                                    (let [[ans an] (:alias m)]
+                                      (and (contains? checked ans)
+                                           (contains? (get-in namespaces [ans :cljf.esm/ts-aliases]) an))))]
+                     m))
+        ;; the defaliases of namespaces nses and of those their tags name
+        aliases  (fn [nses]
+                   (loop [todo (vec nses) seen (sorted-map)]
+                     (if-let [[ns & more] (seq todo)]
+                       (if (contains? seen ns)
+                         (recur more seen)
+                         (let [as   (get-in namespaces [ns :cljf.esm/ts-aliases])
+                               reqs (get-in namespaces [ns :requires])]
+                           (recur (into (vec more)
+                                    (for [x (tree-seq coll? seq (vals as))
+                                          :when (and (symbol? x) (namespace x))
+                                          :let [r (get reqs (symbol (namespace x)))]
+                                          :when (contains? namespaces r)]
+                                      r))
+                                  (assoc seen ns as))))
+                       seen)))]
     (str "declare global {\n"
          (apply str
            (for [[ns n :as u] (sort-by str unions)]
@@ -286,6 +320,20 @@
                   (apply str
                     (for [k (sort (keywords u))]
                       (str "    " (pr-str k) ": CljfKeyword<" (pr-str k) ">;\n")))
+                  "  }\n")))
+         ;; a defunion-by's variants, by their keyword's fqn (of a keyword
+         ;; more than one has, either)
+         (apply str
+           (for [[ns n :as u] (sort-by str by-unions)]
+             (str "  interface " (iface ns n) " {\n"
+                  "    // " (hash (aliases (cons ns (map (comp first :alias) (variants u))))) "\n"
+                  (apply str
+                    (for [[k as] (sort (group-by :key (variants u)))]
+                      (str "    " (pr-str k) ": "
+                           (string/join " | "
+                             (for [[ans an] (sort (distinct (map :alias as)))]
+                               (str "import(" (pr-str (str "./" (util/ns->relpath ans :js))) ")." an)))
+                           ";\n")))
                   "  }\n")))
          "}\nexport {};\n")))
 
@@ -411,7 +459,8 @@
                       consts   (doto (io/file root "cljs-constants.d.ts") (->> (constants-dts (io/file output))))
                       ;; of every namespace compiled, not only the copies'
                       unions   (io/file root "cljs-unions.d.ts")
-                      text     (unions-dts (some-> env/*compiler* deref ::ana/namespaces (select-keys (map :ns inputs))))
+                      text     (unions-dts (some-> env/*compiler* deref ::ana/namespaces (select-keys (map :ns inputs)))
+                                           (into #{} (map :ns) sources))
                       ;; a union whose keywords changed may be used by any
                       ;; namespace, not only those recompiled
                       own      (if (and only (not= text (when (.exists unions) (slurp unions)))) sources own)

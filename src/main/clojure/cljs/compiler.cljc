@@ -3007,7 +3007,11 @@
          "// TypeScript declarations of ClojureScript namespace " ns-name "\n"
          (concat
            (for [n (sort (keys (get-in @env/*compiler* [::ana/namespaces ns-name :cljf.esm/ts-aliases])))]
-             (str "export type " n " = any;\n"))
+             ;; a cljf.ext/defunion-by's takes a keyword
+             (str "export type " n
+                  (when (contains? (get-in @env/*compiler* [::ana/namespaces ns-name :cljf.esm/ts-by-unions]) n)
+                    "<K = never>")
+                  " = any;\n"))
            (for [[export sym] (sort export-syms)
                  :let [info (get defs (symbol (name sym)))]]
              (str (doc info)
@@ -3061,8 +3065,8 @@
        (when ts-aliases
          (swap! env/*compiler* assoc-in [::ana/namespaces ns-name :cljf.esm/ts-aliases]
            (not-empty (into {} (map (fn [[n {:keys [tag]}]] [n tag])) @ts-aliases)))
-         (doseq [[n {:keys [type]}] @ts-aliases :when type]
-           (emitln "/** @typedef {" type "} " n " */")))
+         (doseq [[n {:keys [type template]}] @ts-aliases :when type]
+           (emitln "/** " (when template (str "@template " template " ")) "@typedef {" type "} " n " */")))
        ;; imported bindings can't be assigned, set! of another namespace's var
        ;; is emitted as a call of one of these
        (doseq [export (sort @dynamic)]
@@ -3318,13 +3322,14 @@
                                            (= "cljc" ext))
                                        'cljs.core$macros
                                        ns-name)]
-                         ;; its cljf.ext/defaliases, defunions and
-                         ;; extend-unions, and its multimethods' dispatch
+                         ;; its cljf.ext/defaliases, defunions,
+                         ;; defunion-bys and extend-unions, and its multimethods' dispatch
                          ;; types, are those this compile defines
                          ;; (each before its uses), not the last's
                          (swap! env/*compiler* update-in [::ana/namespaces (:name ast)]
                            dissoc :cljf.esm/ts-aliases :cljf.esm/ts-alias-lines
-                           :cljf.esm/ts-unions :cljf.esm/ts-union-members :cljf.esm/ts-dispatch)
+                           :cljf.esm/ts-unions :cljf.esm/ts-by-unions :cljf.esm/ts-union-members
+                           :cljf.esm/ts-dispatch)
                          (emit ast)
                          (recur (rest forms) ns-name (into deps (:deps ast))))
 

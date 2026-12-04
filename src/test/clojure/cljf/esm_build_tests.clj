@@ -2290,7 +2290,7 @@
                (keep (fn [[file line message]] (when (= 13 line) [file line (re-find #"TS\d+" message)])) @warnings))
             (pr-str @warnings)))
       (testing "extending a name that isn't a union's, or with a var that isn't a keyword's, fails the compile"
-        (doseq [[form msg] [["(extend-union Nope :a)" "extend-union Nope: Nope isn't a defunion's name"]
+        (doseq [[form msg] [["(extend-union Nope :a)" "extend-union Nope: Nope is neither a defunion's nor a defunion-by's name"]
                             ["(def n 1) (extend-union lib/Kind n)"
                              "extend-union lib/Kind: n is neither a var defined as a keyword nor a defunion's name"]]]
           (is (= msg
@@ -2310,6 +2310,121 @@
                                                     (write-source! src 'test.un-ext (ext true) ms)])]
           (esm/build {:main 'test.un :output-dir (str (io/file dir "out-plain")) :watch-dirs [(str src)]}))
         (is (not (string/includes? (slurp (io/file dir "out-plain" "test" "un.js")) "@satisfies")))))))
+
+(deftest ts-check-by-unions
+  (if-not test-tsc
+    (println "ts-check-by-unions skipped: no TypeScript (set CLJF_TEST_NODE_MODULES)")
+    (let [dir      (temp-dir)
+          src      (doto (io/file dir "src") .mkdirs)
+          lib      "(ns test.bu-lib (:require [cljf.ext :refer [defalias defunion defunion-by extend-union]]))
+                    (defunion Kind) (extend-union Kind :a :b :c)
+                    (defalias Base {:id string :data {:kind Kind & any} & any})
+                    (defunion-by Obj [:data :kind] Base)
+                    (defalias A [and Base {:data {:kind :a :size number}}])
+                    (extend-union Obj A)
+                    (defn size [^[Obj :a] o] (:size (:data o)))
+                    (defunion-by Strict [:kind])"
+          ;; outside the source directories checked
+          out-ns   "(ns test.bu-out (:require [test.bu-lib :as lib] [cljf.ext :refer [defalias extend-union]]))
+                    (defalias C [and lib/Base {:data {:kind :c :n number}}]) (extend-union lib/Obj C)"
+          uses     "(ns test.bu (:require [test.bu-lib :as lib] [test.bu-out] [cljf.ext :refer [defalias defunion defunion-by extend-union]]))
+                    (defalias B [and lib/Base {:data {:kind :b :name string}}]) (extend-union lib/Obj B)
+                    (defn sz [^[lib/Obj :b] o] (lib/size o))
+                    (defn ok [^[lib/Obj :a] o] (lib/size o))
+                    (defn whole [^[lib/Obj] o] (lib/size o))
+                    (defn fb [^[lib/Obj :c] o] (lib/size o))
+                    (defn up ^[lib/Obj] [^[lib/Obj :c] o] o)
+                    (defn nm ^[string] [^[lib/Obj :b] o] (:name (:data o))) (defn lk ^[number] [^[lib/Obj :b] o] (:name (:data o)))
+                    (defalias S {:kind :s}) (extend-union lib/Strict S)
+                    (defn st [^[lib/Strict] o] o) (st {:kind :s}) (st {:kind :t})
+                    (defn either ^[lib/Obj] [^[lib/Obj [or :a :b]] o] o)
+                    (defn gen ^[for [T lib/Kind] [fn [T [lib/Obj T]] [lib/Obj T]]] [k o] o)
+                    (defn gb ^[lib/Obj :a] [^[lib/Obj :b] o] (gen :b o)) (defn ga ^[lib/Obj :a] [^[lib/Obj :a] o] (gen :a o))
+                    (defn ai ^[lib/Obj] [^[lib/Obj] o] (assoc-in o [:data :size] 1)) (defn ai2 ^[lib/Obj :a] [^[lib/Obj :a] o] (assoc-in o [:data :size] \"x\"))
+                    (defunion K2) (extend-union K2 :x) (defalias B2 {:k K2 & any}) (defunion-by U2 [:k] B2) (defalias X2 [and B2 {:k :x :n number}]) (extend-union U2 X2)
+                    (defn g2 ^[U2 :x] [^[U2] o] o)"
+          ms       (- (System/currentTimeMillis) 60000)
+          warnings (atom [])
+          build    (fn [uses out]
+                     (reset! warnings [])
+                     (binding [esm/*generated-sources* (into {} [(write-source! src 'test.bu uses (+ ms (count out)))
+                                                                 (write-source! src 'test.bu-lib lib ms)
+                                                                 (write-source! (doto (io/file dir "outside") .mkdirs) 'test.bu-out out-ns ms)])
+                               ana/*cljs-warning-handlers* [(fn [type env extra]
+                                                              (when (= :ts-check type)
+                                                                (swap! warnings conj [(:line env) (:message extra)])))]]
+                       (esm/build {:main 'test.bu :output-dir (str (io/file dir out)) :watch-dirs [(str src)]
+                                   :ts-check {:tsc test-tsc}}))
+                     (mapv (fn [[line message]] [line (re-find #"TS\d+" message)]) (sort @warnings)))]
+      (testing "a cljf.ext/defunion-by's variants are the defaliases extend-union adds in any namespace, by their
+                keyword at its path: [Union k] is the variants of k's keywords (of a type param's too, inferred from
+                another param), and of a keyword none has, the fallback with it there; without a fallback, its
+                keywords are its variants'. assoc-in checks and keeps each variant's type, a union whose variants
+                have all its keywords has no fallback left, and a variant in a namespace that isn't checked is the
+                fallback's, not any"
+        (is (= [[3 "TS1360"] [5 "TS1360"] [6 "TS1360"] [8 "TS2322"] [10 "TS1360"] [13 "TS2322"] [14 "TS2322"] [14 "TS2345"]]
+               (build uses "out"))
+            (pr-str @warnings)))
+      (testing "the .d.ts exports the union, as any of a keyword"
+        (is (string/includes? (slurp (io/file dir "out" "test" "bu_lib.d.ts")) "export type Obj<K = never> = any;\n")))
+      (testing "a variant is a defalias with one keyword at the union's path, a fallback a defalias"
+        (doseq [[form msg] [["(extend-union lib/Obj :a)" "extend-union lib/Obj: a member is a defalias' name, got :a"]
+                            ["(defalias N {:data {:kind [or :a :b]}}) (extend-union lib/Obj N)"
+                             "extend-union lib/Obj: N has no keyword at [:data :kind] of its own"]
+                            ["(defunion-by X [:a] Nope)" "defunion-by X: Nope isn't a defalias' name"]
+                            ["(defunion-by X :a)" "defunion-by X: a path is a vector of keywords, got :a"]]]
+          (is (= msg
+                 (try (binding [esm/*generated-sources* (into {} [(write-source! src 'test.bu-lib lib ms)
+                                                                  (write-source! src 'test.bu
+                                                                    (str "(ns test.bu (:require [test.bu-lib :as lib] [cljf.ext :refer [defalias defunion-by extend-union]]))\n" form)
+                                                                    (+ (System/currentTimeMillis) 1000))])]
+                        (esm/build {:main 'test.bu :output-dir (str (io/file dir "out-bad")) :watch-dirs [(str src)]
+                                    :ts-check {:tsc test-tsc}}))
+                      nil
+                      (catch Exception e
+                        (some #(re-find #"(?:extend-union|defunion-by) [^\n]*" (str (ex-message %)))
+                              (take-while some? (iterate ex-cause e))))))))))))
+
+(deftest ts-check-watch-by-unions
+  (if-not test-tsc
+    (println "ts-check-watch-by-unions skipped: no TypeScript (set CLJF_TEST_NODE_MODULES)")
+    (let [dir    (temp-dir)
+          src    (doto (io/file dir "src" "v") .mkdirs)
+          now    (System/currentTimeMillis)
+          file   #(io/file src (str % ".cljs"))
+          write! (fn [n source ms] (spit (file n) source) (.setLastModified (file n) ms))
+          ;; v.b uses a variant of v.a's union that v.c defines, requiring v.a only
+          c-src  #(str "(ns v.c (:require [v.a :as a] [cljf.ext :refer [defalias extend-union]]))\n"
+                       "(defalias V {:k :v :n " % "}) (extend-union a/U V)\n")
+          events (atom [])
+          wait   (fn [pred]
+                   (loop [n 0]
+                     (or (some #(when (pred %) %) @events)
+                         (when (< n 1800) (Thread/sleep 100) (recur (inc n))))))]
+      (write! "a" "(ns v.a (:require [cljf.ext :refer [defunion-by]]))\n(defunion-by U [:k])\n" (- now 60000))
+      (write! "b" "(ns v.b (:require [v.a :as a]))\n(defn g ^[string] [^[a/U :v] o] (:n o))\n" (- now 60000))
+      (write! "c" (c-src "string") (- now 60000))
+      (write! "main" "(ns v.main (:require [v.b] [v.c]))\n" (- now 60000))
+      (with-redefs [esm/event! (fn [type m] (swap! events conj (assoc m :type type)))]
+        (let [watch (future
+                      (binding [esm/*generated-sources* (into {} (map (fn [n] [(symbol (str "v." n)) (file n)])) ["a" "b" "c" "main"])
+                                *err* (java.io.StringWriter.)]
+                        (esm/watch {:main 'v.main :output-dir (str (io/file dir "out"))
+                                    :watch-dirs [(str (io/file dir "src"))] :esm-repl false
+                                    :ts-check {:tsc test-tsc}})))
+              lines #(sort (map (juxt :line (comp (partial re-find #"TS\d+") :message)) (:problems %)))]
+          (try
+            (is (= [] (lines (wait #(= "ts-check" (:type %))))))
+            (testing "a recompile changing a cljf.ext/defunion-by variant's type checks every namespace, which may
+                      use it without requiring its namespace"
+              (reset! events [])
+              (write! "c" (c-src "number") now)
+              (let [checked (wait #(= "ts-check" (:type %)))]
+                (is (= 4 (:checked checked)))
+                ;; of the lookup's two branches, its protocol method's and get's
+                (is (= [[2 "TS2322"] [2 "TS2322"]] (lines checked)) (pr-str (:problems checked)))))
+            (finally
+              (future-cancel watch))))))))
 
 (deftest ts-check-watch
   (if-not test-tsc

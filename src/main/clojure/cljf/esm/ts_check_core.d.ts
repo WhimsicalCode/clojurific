@@ -76,7 +76,33 @@ declare global {
   // a var defined as a set literal of keywords: a set of their types, which
   // a key fails only when it can't be any of (SetMember)
   type CljfSet<T> = LooseSet<T>;
+  // a cljf.ext/defunion-by union: the map types of interface I, the
+  // variants keyed by the fqn of their keyword at key path P, and fallback B
+  // (never for none) of the keywords at P no variant has. Of keyword K, the
+  // variants of K's keywords (B of a keyword none has, with it at P)
+  type CljfByUnion<I, B, P extends string[], K = never> = IsAny<K> extends true ? CljfByUnion<I, B, P>
+    : [K] extends [never] ? I[keyof I] | ([B] extends [never] ? never : Fallback<B, P, Exclude<AtPath<B, P>, KeywordOf<keyof I>>>)
+    : K extends Keyword<infer F>
+      ? (string extends F ? CljfByUnion<I, B, P>
+        : F extends keyof I ? I[F]
+        : [B] extends [never] ? never : B & Overlay<P, K>)
+      : never;
 }
+// the type at key path P (fqns) of map type M, never where it has none
+type AtPath<M, P extends string[]> = P extends [infer F extends string, ...infer R extends string[]]
+  ? (M extends { __cljsMap?: infer T }
+    ? (F extends keyof Exclude<T, undefined> ? AtPath<Exclude<Exclude<T, undefined>[F], undefined>, R> : never)
+    : never)
+  : M;
+// an open map type with V at key path P, which a map type intersected with
+// it has there (its own type's and V's)
+type Overlay<P extends string[], V> = P extends [infer F extends string, ...infer R extends string[]]
+  ? CljfOpenMap<{ [_ in F]: Overlay<R, V> }>
+  : V;
+type KeywordOf<F> = F extends string ? Keyword<F> : never;
+// fallback B with keywords R at key path P, none when no keyword is left (an
+// intersection with never at a map's optional key isn't never)
+type Fallback<B, P extends string[], R> = [R] extends [never] ? never : B & Overlay<P, R>;
 // a typed collection's elements, and the protocol methods returning one,
 // which the compiler calls before cljs.core's function (first, nth, get)
 interface Elems<T> {
@@ -246,8 +272,11 @@ type Inner<M, K> = [M] extends [null | undefined] ? null
     : LookupK<NonNullable<M>, K>;
 // map M with value V at path P (assoc-in): each map on the path assoc'ed
 type AssocIn<M, P, V> = P extends [infer K] ? Assoc<M, K, V>
-  : P extends [infer K, ...infer R] ? Assoc<M, K, AssocIn<Inner<M, K>, R, V>>
+  : P extends [infer K, ...infer R] ? AssocInEach<M, K, R, V>
   : IsAny<M> extends true ? Coll : Loosen<M>;
+// of each map of a union M (a cljf.ext/defunion-by's), with its own inner
+// map's, rather than with any of theirs
+type AssocInEach<M, K, R, V> = M extends any ? Assoc<M, K, AssocIn<Inner<M, K>, R, V>> : never;
 // a requirement a key of path P of map M fails as CheckMapKey, under its
 // key's name, as does a value on it that isn't a map's, which assoc-in
 // can't go on in
