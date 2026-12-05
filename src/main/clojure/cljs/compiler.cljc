@@ -1240,14 +1240,35 @@
   (when (#{:let :arg} (:local binding))
     (local-ts-tag nil (:name binding))))
 
+(defn- ts-case-type
+  "For :ts-check, the type of a case branch's binding of a local again (its
+  init, cljs.core/case's :cljf.esm/ts-case): of the local's type where it's
+  bound, as TypeScript has narrowed it (typeof), its members of the variants
+  (Extract), or the variants when it has none (a fallback's, a type of other
+  maps), or those but the variants, for the default branch (Exclude). An any
+  local's is the variants', or any for the default."
+  [{:keys [init]} {:keys [variants exclude]}]
+  (let [x (when (= :local (:op init)) (str (munge (:info init))))
+        x (when (and x (re-matches #"[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*" x)) (str "typeof " x))
+        any? #(str "(0 extends (1 & " x ") ? " % " : " %2 ")")]
+    (cond
+      (and x exclude) (any? x (str "Exclude<" x ", " variants ">"))
+      exclude nil
+      x (any? variants (str "([Extract<" x ", " variants ">] extends [never] ? " variants " : Extract<" x ", " variants ">)"))
+      :else variants)))
+
 (defn- bound-ts-type
   "For :ts-check, the TypeScript type binding is given where it's bound, of
-  its bound-tag, any for ^js; env resolves the tag's names."
+  its bound-tag, any for ^js, or of a case branch's narrowing (ts-case-type);
+  env resolves the tag's names."
   [env binding]
   #?(:clj
      (when (:ts-check (:options @env/*compiler*))
-       (when-let [tag (bound-tag binding)]
-         (if (vector? tag) (ts-type env tag) "any")))))
+       (if-let [narrowing (:cljf.esm/ts-case (meta (:name binding)))]
+         (when (= :let (:local binding))
+           (ts-case-type binding narrowing))
+         (when-let [tag (bound-tag binding)]
+           (if (vector? tag) (ts-type env tag) "any"))))))
 
 (defn- emit-bound-init
   "Emits the init of binding, cast to its bound-ts-type t if it has one."

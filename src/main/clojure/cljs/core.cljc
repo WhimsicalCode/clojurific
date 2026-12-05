@@ -2603,6 +2603,8 @@
                          (ana/resolve-var env (last x)))]
     (core/when m (core/get m :const))))
 
+#?(:clj (core/declare ts-case-thens))
+
 (core/defmacro case
   "Takes an expression, and a set of clauses.
 
@@ -2662,7 +2664,12 @@
       (core/let [no-default (if (odd? (count clauses)) (butlast clauses) clauses)
                  kw-str #(.substring (core/str %) 1)
                  tests (mapv #(if (seq? %) (mapv kw-str %) [(kw-str %)]) (take-nth 2 no-default))
-                 thens (vec (take-nth 2 (drop 1 no-default)))]
+                 thens (vec (take-nth 2 (drop 1 no-default)))
+                 ;; for :ts-check, narrowing a defunion-by union in the branches
+                 [thens narrowed] #?(:clj (ts-case-thens env e (take-nth 2 no-default) thens
+                                                         (core/when (odd? (count clauses)) default))
+                                     :cljs [thens nil])
+                 default (core/or narrowed default)]
         `(let [~esym ~e
                ~esym (if (keyword? ~esym) (.-fqn ~(vary-meta esym assoc :tag 'cljs.core/Keyword)) nil)]
            (case* ~esym ~tests ~thens ~default)))
@@ -3100,6 +3107,97 @@
                        (core/seq ks) (core/assoc :prefix ks))))))))))))
 
 #?(:clj
+   (core/defn- ts-variant-type
+     "For :ts-check, the TypeScript type of the variant of keyword dispatch-val
+     of the union a dispatch fn reads (ts-dispatch-variant's {:ns :union :path
+     :nested :prefix}): of the union, or of the nested one whose path its
+     branch for the keyword reads, at the read's prefix keys of a map. nil
+     when a union's type isn't known."
+     [env {:keys [ns union nested path prefix]} dispatch-val]
+     (core/let [k   (core/str "CljfKeyword<" (core/pr-str (core/subs (core/str dispatch-val) 1)) ">")
+                ;; [union path variant] of the union and its nested ones,
+                ;; not the union's of a keyword whose branch reads a
+                ;; nested one's path, which never returns it
+                ts  (core/map (core/fn [{vns :ns v :union p :path}]
+                                [(@#'comp/ts-var-type env {:ns vns} [v])
+                                 (core/str "[" (core/apply core/str (core/interpose ", " (core/map #(core/pr-str (core/subs (core/str %) 1)) p))) "]")
+                                 (@#'comp/ts-var-type env {:ns vns} [v dispatch-val])])
+                              (core/cond->> nested
+                                (core/not-any? #(core/= dispatch-val (:key %)) nested)
+                                (core/cons {:ns ns :union union :path path})))
+                key #(core/pr-str (core/subs (core/str %) 1))]
+       (core/when (core/every? #(core/every? core/some? %) ts)
+         (core/reduce (core/fn [t kw] (core/str "CljfOpenMap<{" (key kw) ": " t "}>"))
+           (if (core/next ts)
+             ;; the variant of each union with the keyword at its
+             ;; path, of the last when none has it
+             (core/let [x (core/str "(" (core/apply core/str
+                                         (core/interpose " | "
+                                           (core/map (core/fn [[u p vt]] (core/str "(" k " extends CljfAtPath<" u ", " p "> ? " vt " : never)")) ts)))
+                                    ")")]
+               (core/str "([" x "] extends [never] ? " (core/last (core/last ts)) " : " x ")"))
+             (core/nth (core/first ts) 2))
+           (core/reverse prefix))))))
+
+#?(:clj
+   (core/defn- ts-case-thens
+     "For :ts-check, [thens default] of case's then forms of keyword tests (a
+     keyword or a list of them, each's) and its default (nil when it has
+     none), rebinding local x in each to its keywords' variants of the
+     cljf.ext/defunion-by union U whose path e reads of x, as TypeScript
+     narrows a discriminated union in a switch's cases: e a call of a
+     dispatch fn reading it of its param (ts-dispatch-variant), with x there,
+     or a read of U's path of x (cljs.analyzer/ts-read) tagged ^[U] or ^[? U]
+     where it's used or bound; not a deftype's mutable field, which a branch
+     may set!. The default rebinds it to the others, unless e reads a key of
+     x. cljs.compiler/bound-ts-type types the binding (:cljf.esm/ts-case) by
+     x's type where it's bound again, as TypeScript has narrowed it there.
+     Else thens and default as they are."
+     [env e tests thens default]
+     (core/or
+       (core/when (core/and (:ts-check (:options @env/*compiler*)) (core/seq? e))
+         (core/let [locals (:locals env)
+                    ;; not a deftype's mutable field, which a branch may set!
+                    local? #(core/and (core/simple-symbol? %) (core/contains? locals %)
+                                      (core/not (:mutable (core/get locals %))))
+                    [f & args] e
+                    ;; x's tag where it's used, else where it's bound
+                    tag-of #(core/or (:param-tags (core/meta %))
+                                     (:param-tags (core/meta (:name (core/get locals %)))))
+                    [x read]
+                    (core/or
+                      (core/when-let [{:keys [arg] :as read} (core/when (core/symbol? f) (ts-dispatch-variant env f))]
+                        (core/let [x (core/nth (core/vec args) arg nil)]
+                          (core/when (local? x) [x read])))
+                      (core/when-let [[x path] (@#'ana/ts-read env (core/vec (core/keys locals)) e)]
+                        (core/let [u   (ana/ts-union-tag (tag-of x))
+                                   uns (core/when (core/symbol? u)
+                                         (core/if-let [a (core/namespace u)] (ana/resolve-ns-alias env a nil) (core/-> env :ns :name)))
+                                   un  (core/when uns (core/symbol (core/name u)))]
+                          (core/when (core/and uns (core/= path (core/get-in @env/*compiler* [::ana/namespaces uns :cljf.esm/ts-by-unions un :by])))
+                            [x {:ns uns :union un :path path}]))))
+                    variants (core/fn [ks]
+                               (core/let [ts (core/map #(ts-variant-type env read %) ks)]
+                                 (core/when (core/every? core/some? ts)
+                                   (core/apply core/str (core/interpose " | " (core/map #(core/str "(" % ")") ts))))))
+                    ;; x bound again, of the variants v, or of its type but them,
+                    ;; which cljs.compiler/bound-ts-type types
+                    rebind   (core/fn [v exclude form]
+                               (if v
+                                 `(let [~(core/with-meta x {:cljf.esm/ts-case {:variants v :exclude exclude}})
+                                        ~(core/with-meta x nil)]
+                                    ~form)
+                                 form))]
+           (core/when x
+             (core/let [ks (core/map #(if (core/seq? %) % [%]) tests)]
+               [(core/mapv #(rebind (variants %1) false %2) ks thens)
+                ;; not of a key of x, whose type isn't a union of the variants
+                (if (core/and (core/some? default) (core/nil? (:prefix read)))
+                  (rebind (variants (core/apply core/concat ks)) true default)
+                  default)]))))
+       [thens default])))
+
+#?(:clj
    (core/defn- ts-variant-params
      "For :ts-check, defmethod's fn-tail with the param of each arity at the
      dispatch fn's union's index (ts-dispatch-variant) given its variant of
@@ -3117,30 +3215,7 @@
                       (core/get-in @env/*compiler* [::ana/namespaces (:ns info) :cljf.esm/ts-dispatch-variants
                                                     (core/symbol (core/name (:name info)))]))
                     t    (core/when (core/and union (core/keyword? dispatch-val) (core/not= default dispatch-val))
-                           (core/let [k   (core/str "CljfKeyword<" (core/pr-str (core/subs (core/str dispatch-val) 1)) ">")
-                                      ;; [union path variant] of the union and its nested ones,
-                                      ;; not the union's of a keyword whose branch reads a
-                                      ;; nested one's path, which never returns it
-                                      ts  (core/map (core/fn [{vns :ns v :union p :path}]
-                                                      [(@#'comp/ts-var-type env {:ns vns} [v])
-                                                       (core/str "[" (core/apply core/str (core/interpose ", " (core/map #(core/pr-str (core/subs (core/str %) 1)) p))) "]")
-                                                       (@#'comp/ts-var-type env {:ns vns} [v dispatch-val])])
-                                                    (core/cond->> nested
-                                                      (core/not-any? #(core/= dispatch-val (:key %)) nested)
-                                                      (core/cons {:ns ns :union union :path path})))
-                                      key #(core/pr-str (core/subs (core/str %) 1))]
-                             (core/when (core/every? #(core/every? core/some? %) ts)
-                               (core/reduce (core/fn [t kw] (core/str "CljfOpenMap<{" (key kw) ": " t "}>"))
-                                 (if (core/next ts)
-                                   ;; the variant of each union with the keyword at its
-                                   ;; path, of the last when none has it
-                                   (core/let [x (core/str "(" (core/apply core/str
-                                                               (core/interpose " | "
-                                                                 (core/map (core/fn [[u p vt]] (core/str "(" k " extends CljfAtPath<" u ", " p "> ? " vt " : never)")) ts)))
-                                                          ")")]
-                                     (core/str "([" x "] extends [never] ? " (core/last (core/last ts)) " : " x ")"))
-                                   (core/nth (core/first ts) 2))
-                                 (core/reverse prefix)))))
+                           (ts-variant-type env {:ns ns :union union :nested nested :path path :prefix prefix} dispatch-val))
                     tag  (core/fn [params]
                            (core/let [p (core/when (core/< arg (core/count (core/take-while #(core/not= '& %) params)))
                                           (core/nth params arg))]

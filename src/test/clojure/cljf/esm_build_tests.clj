@@ -2559,6 +2559,60 @@
                (mapv (fn [[line message]] [line (re-find #"TS\d+" message)]) (sort @warnings)))
             (pr-str @warnings))))))
 
+(deftest ts-check-case-narrowing
+  (if-not test-tsc
+    (println "ts-check-case-narrowing skipped: no TypeScript (set CLJF_TEST_NODE_MODULES)")
+    (let [dir      (temp-dir)
+          src      (doto (io/file dir "src") .mkdirs)
+          lib      (str "(ns test.cn-lib (:require [cljf.ext :refer [defalias defunion defunion-by extend-union]]))\n"
+                        "(defunion Kind) (extend-union Kind :a :b :c)\n"
+                        "(defalias Base {:data {:kind Kind & any} & any}) (defunion-by Obj [:data :kind] Base)\n"
+                        "(defalias A [and Base {:data {:kind :a :size number}}]) (defalias B [and Base {:data {:kind :b :name string}}])\n"
+                        "(defalias C [and Base {:data {:kind :c}}]) (extend-union Obj A B C)\n"
+                        "(defn kind ^[Kind] [^[Obj] o] (get-in o [:data :kind]))\n"
+                        "(defn a? ^[is A] [o] (= :a (kind o)))\n")
+          uses     (string/join "\n"
+                     ["(ns test.cn (:require [test.cn-lib :as lib]))"
+                      "(defn only-a [^[lib/A] x] x) (defn only-b [^[lib/B] x] x) (defn a-or-b [^[or lib/A lib/B] x] x)"
+                      "(defn f1 [^[lib/Obj] o] (case (lib/kind o) :a (only-a o) :b (only-b o) nil))"
+                      "(defn f2 [^[lib/Obj] o] (case (lib/kind o) :a (only-b o) nil))"
+                      "(defn f3 [^[lib/Obj] o] (case (lib/kind o) (:a :b) (a-or-b o) :c (a-or-b o) nil))"
+                      "(defn f4 [^[lib/Obj] o] (case (get-in o [:data :kind]) :a (only-a o) nil))"
+                      "(defn f5 [^[lib/Obj] o] (case (-> o :data :kind) :b (only-a o) nil))"
+                      "(defn f6 [o] (case (get-in o [:data :kind]) :b (only-a o) nil))"
+                      "(defn f7 [o] (case (lib/kind o) :b (only-a o) nil))"
+                      "(defn f8 [^[lib/Obj] o] (case (lib/kind o) :a nil (only-a o)))"
+                      "(defn f9 [^[lib/Obj] o] (case (lib/kind o) :a (fn [] (only-a o)) :b (let [o 1] o) nil))"
+                      "(defn f10 [^[lib/Obj] o] (loop [o o] (case (lib/kind o) :a (recur (only-a o)) nil)))"
+                      "(defn f11 [^[lib/Obj] o] (case (lib/kind o) :c nil (a-or-b o)))"
+                      "(defn f12 [^[lib/Obj] o] (case (lib/kind o) :a nil (a-or-b o)))"
+                      "(defn f13 [o] (case (lib/kind o) :c nil (only-a o)))"
+                      "(defn f14 [^[lib/Obj] o] (case (get-in o [:data :kind]) (:a :c) nil (only-b o)))"
+                      "(defn f15 [^[? lib/Obj] o] (case (lib/kind o) :c nil (a-or-b o)))"
+                      "(defn needs-extra [^[and lib/A {:extra string & any}] x] x)"
+                      "(defn f16 [^[and lib/Obj {:extra string & any}] o] (case (lib/kind o) :a (needs-extra o) nil))"
+                      "(defn f17 [^[lib/Obj] o] (when-not (lib/a? o) (case (lib/kind o) :c nil (only-b o))))"
+                      "(deftype T [^:mutable ^[lib/Obj] x] Object (f [_] (case (lib/kind x) :a (set! x nil) nil)))"
+                      "(defn f18 [^[lib/Obj] o] (when-not (lib/a? o) (case (lib/kind o) :c nil (only-a o))))"])
+          warnings (atom [])]
+      (binding [esm/*generated-sources* (into {} [(write-source! src 'test.cn uses (System/currentTimeMillis))
+                                                  (write-source! src 'test.cn-lib lib (System/currentTimeMillis))])
+                ana/*cljs-warning-handlers* [(fn [type env extra]
+                                               (when (= :ts-check type)
+                                                 (swap! warnings conj [(:line env) (:message extra)])))]]
+        (esm/build {:main 'test.cn :output-dir (str (io/file dir "out")) :watch-dirs [(str src)]
+                    :ts-check {:tsc test-tsc}}))
+      (testing "case on a dispatch fn's read of a defunion-by union's path of a local, or on a read of the path of a
+                local tagged with the union, narrows the local in each branch to its keywords' variants, and in the
+                default branch a tagged local to the others: not an untagged one's, nor a local of the name a branch
+                binds. Of the local's type there, so what its tag says of a variant stays and an earlier guard's
+                narrowing isn't undone, and not of a deftype's mutable field, which a branch may set!"
+        (is (= [[4 "TS1360"] [5 "TS1360"] [7 "TS1360"] [9 "TS1360"] [10 "TS1360"] [14 "TS1360"] [22 "TS1360"]]
+               (mapv (fn [[line message]] [line (re-find #"TS\d+" message)]) (sort @warnings)))
+            (pr-str @warnings))
+        (is (some (fn [[line message]] (and (= 10 line) (string/includes? message "'B | C'"))) @warnings)
+            (pr-str @warnings))))))
+
 (deftest ts-check-watch-by-unions
   (if-not test-tsc
     (println "ts-check-watch-by-unions skipped: no TypeScript (set CLJF_TEST_NODE_MODULES)")
