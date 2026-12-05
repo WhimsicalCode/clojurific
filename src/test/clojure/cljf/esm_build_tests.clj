@@ -2506,6 +2506,59 @@
                (mapv (fn [[line message]] [line (re-find #"TS\d+" message)]) (sort @warnings)))
             (pr-str @warnings))))))
 
+(deftest ts-check-type-guards
+  (if-not test-tsc
+    (println "ts-check-type-guards skipped: no TypeScript (set CLJF_TEST_NODE_MODULES)")
+    (let [dir      (temp-dir)
+          src      (doto (io/file dir "src") .mkdirs)
+          lib      (str "(ns test.tg-lib (:require [cljf.ext :refer [defalias defunion defunion-by extend-union]]))\n"
+                        "(defunion Kind) (extend-union Kind :a :b)\n"
+                        "(defalias Base {:data {:kind Kind & any} & any}) (defunion-by Obj [:data :kind] Base)\n"
+                        "(defalias A [and Base {:data {:kind :a :size number}}]) (defalias B [and Base {:data {:kind :b :name string}}])\n"
+                        "(extend-union Obj A B)\n"
+                        "(defn kind ^[Kind] [^[Obj] o] (get-in o [:data :kind]))\n"
+                        "(defn a? ^[is A] [o] (= :a (kind o)))\n"
+                        "(defn kind? ^[for [K Kind] [fn [any K] [is [Obj K]]]] [o k] (= k (kind o)))\n"
+                        "(defn tagged-a? ^[is A] [^[Obj] o] (= :a (kind o))) (def ka :a)\n"
+                        "(defn absent? ^[is nil] [x] (nil? x))\n")
+          uses     (string/join "\n"
+                     ["(ns test.tg (:require [test.tg-lib :as lib]))"
+                      "(defn only-a [^[lib/A] x] x) (defn only-b [^[lib/B] x] x)"
+                      "(defn f1 [^[lib/Obj] o] (when (lib/a? o) (only-a o)))"
+                      "(defn f2 [^[lib/Obj] o] (if (lib/a? o) (only-a o) (only-b o)))"
+                      "(defn f3 [^[lib/Obj] o] (if (lib/a? o) (only-b o) (only-a o)))"
+                      "(defn f4 [^[lib/Obj] o] (and (lib/a? o) (only-a o)))"
+                      "(defn f5 [^[lib/Obj] o] (when (lib/kind? o :a) (only-a o)))"
+                      "(defn f6 [^[lib/Obj] o] (when (lib/kind? o :b) (only-a o)))"
+                      "(defn f7 [^[lib/Obj] o] (when-not (lib/a? o) (only-a o)))"
+                      "(defn f8 [^[lib/Obj] o] (cond (lib/a? o) (only-a o) (lib/kind? o :b) (only-b o) :else nil))"
+                      "(defn f9 [^[lib/Obj] o] (only-a o))"
+                      "(defn bad? ^[is lib/A] [^[lib/Obj] o] (:data o))"
+                      "(defn f10 [^[lib/Obj] o] (when (lib/a? o) (lib/a? o)))"
+                      "(defn f11 [^[lib/Obj] o] (when (lib/tagged-a? o) (only-a o)))"
+                      "(defn f12 [^[lib/Obj] o] (when (lib/kind? o lib/ka) (only-a o)))"
+                      "(defn f13 [^[lib/Obj] o ^[lib/Kind] k] (if (lib/kind? o k) nil (only-a o)))"
+                      "(defn takes-num-fn [^[fn [number] string] f] f) (defn f14 [] (takes-num-fn lib/a?))"
+                      "(defn f15 [x] (if (lib/absent? x) nil x))"])
+          warnings (atom [])]
+      (binding [esm/*generated-sources* (into {} [(write-source! src 'test.tg uses (System/currentTimeMillis))
+                                                  (write-source! src 'test.tg-lib lib (System/currentTimeMillis))])
+                ana/*cljs-warning-handlers* [(fn [type env extra]
+                                               (when (= :ts-check type)
+                                                 (swap! warnings conj [(:line env) (:message extra)])))]]
+        (esm/build {:main 'test.tg :output-dir (str (io/file dir "out")) :watch-dirs [(str src)]
+                    :ts-check {:tsc test-tsc}}))
+      (testing "a fn whose params vector's tag is [is T], or a generic signature's result is, is a type guard of its
+                first param: an if's or when's test calling it narrows its argument, a local, to a T in the then
+                branch and to the rest in the else branch, and an and's in the forms after it. Its body returns a
+                boolean. A tagged first param narrows too, a generic one's only of exact keywords (of a value of
+                the union, its false branch isn't narrowed), [is nil] is a guard, and a guard passed as a value is
+                its predicate"
+        (is (= [[5 "TS1360"] [5 "TS1360"] [8 "TS1360"] [9 "TS1360"] [11 "TS1360"] [12 "TS2322"] [12 "TS2322"]
+                [16 "TS1360"] [17 "TS1360"]]
+               (mapv (fn [[line message]] [line (re-find #"TS\d+" message)]) (sort @warnings)))
+            (pr-str @warnings))))))
+
 (deftest ts-check-watch-by-unions
   (if-not test-tsc
     (println "ts-check-watch-by-unions skipped: no TypeScript (set CLJF_TEST_NODE_MODULES)")

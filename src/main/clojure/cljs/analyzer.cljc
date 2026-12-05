@@ -2106,6 +2106,17 @@ x                          (not (contains? ret :info)))
                   (and (nil? b) (symbol? c)) c))
         nil))))
 
+(defn ts-guard?
+  "For :ts-check, whether params vector tag tag is a type guard's, [is T],
+  or a generic signature's whose result is one, [for [...] [fn [...] [is
+  T]]]: the fn returns a boolean, true when its first param is a T."
+  [tag]
+  (let [guard? #(and (vector? %) (== 2 (count %)) (= 'is (first %)))]
+    (or (guard? tag)
+        (and (vector? tag) (= 'for (first tag))
+             (let [f (nth tag 2 nil)]
+               (and (vector? f) (= 'fn (first f)) (guard? (nth f 2 nil))))))))
+
 (defn- ts-read-op
   "The function or macro symbol f names, unless it's one of params (as
   cljs.core's get-in, -> and = are macros, their vars'), else nil."
@@ -2684,9 +2695,15 @@ x                          (not (contains? ret :info)))
         children     (if (some? name-var)
                        [:local :methods]
                        [:methods])
-        inferred-ret-tag (let [inferred-tags (map (partial infer-tag env) (map :body methods))]
-                           (when (apply = inferred-tags)
-                             (first inferred-tags)))
+        inferred-ret-tag (if (and (:ts-check (:options @env/*compiler*))
+                                  (every? #(ts-guard? (-> % :form first meta :param-tags)) methods))
+                           ;; a type guard's, whose calls are then tested as they
+                           ;; are, not by truth_, so that TypeScript narrows their
+                           ;; argument (its result is checked as a boolean)
+                           'boolean
+                           (let [inferred-tags (map (partial infer-tag env) (map :body methods))]
+                             (when (apply = inferred-tags)
+                               (first inferred-tags))))
         ast   (merge {:op :fn
                       :env env
                       :form form

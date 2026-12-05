@@ -890,10 +890,14 @@
                                       :else (str (prop k) ": " (ty v)))))
                         "}"))
            ;; a function's params and result: (p0: A, p1: B) => R
+           ;; [is T], a type guard's result, true when its first param is a T
+           ;; [T], so that nil and false are guards' types too
+           guard #(when (and (vector? %) (= 'is (first %)))
+                    (if (= 2 (count %)) [(second %)] (bad %)))
            fnty  (fn [ty x [params ret :as args]]
-                   (if (and (vector? params) (= 2 (count args)))
+                   (if (and (vector? params) (= 2 (count args)) (or (seq params) (not (guard ret))))
                      (str "(" (string/join ", " (map-indexed #(str "p" %1 ": " (ty %2)) params))
-                          ") => " (ty ret))
+                          ") => " (if-let [[t] (guard ret)] (str "p0 is " (ty t)) (ty ret)))
                      (bad x)))
            ty    (fn ty [x]
                    (cond
@@ -903,7 +907,7 @@
                      (= 'keyword x) "CljfKeyword<string>"
                      (= 'uuid x) "CljfUUID"
                      ('#{vector seq set} x) "CljfColl<any>"
-                     (symbol? x) (if ('#{or and fn ts ? opt js for if-nil tuple} x) (bad x) (tname x))
+                     (symbol? x) (if ('#{or and fn ts ? opt js for if-nil tuple is} x) (bad x) (tname x))
                      ;; a ClojureScript map's, open (& any: other keys may be
                      ;; looked up) or not
                      (map? x) (case (get x '& ::closed)
@@ -957,6 +961,8 @@
                          ? (if (= 1 (count args)) (str "(" (ty (first args)) " | null)") (bad x))
                          ;; only a map type's value
                          opt (bad x)
+                         ;; only a fn's result
+                         is (bad x)
                          (keyword uuid) (if args (bad x) (ty h))
                          ;; a vector of its elements' types, by position
                          tuple (if args (str "CljfTuple<[" (string/join ", " (map ty args)) "]>") (bad x))
@@ -1028,6 +1034,14 @@
   #?(:clj
      (when (:ts-check (:options @env/*compiler*))
        (let [tag (-> form first meta :param-tags)
+             ;; a result's type, of a type guard's [is T] its first param's
+             ;; predicate
+             ret-type (fn [ret]
+                        (if (and (vector? ret) (= 'is (first ret)))
+                          (if (and (== 2 (count ret)) (seq params))
+                            (str (munge (first params)) " is " (ts-type env (ts-form-tag (second ret))))
+                            (throw (ana/error env (str "The type guard tag ^" (pr-str tag) " needs a param to test, and one type"))))
+                          (ts-type env (ts-form-tag ret))))
              doc (if-let [[binds fparams ret] (ts-signature tag)]
                    (do (ts-type env tag)
                        (when (not= (count fparams) (count params))
@@ -1040,13 +1054,13 @@
                                               (str "@param {" (or (bound-ts-type env p) (ts-type env (ts-form-tag (ts-bounded binds t))))
                                                    "} " (munge p) " "))
                                             params fparams))
-                            "@return {" (ts-type env (ts-form-tag (ts-bounded binds ret))) "} "))
+                            "@return {" (ret-type (ts-bounded binds ret)) "} "))
                    (str (apply str (keep (fn [p]
                                            (when-let [t (bound-ts-type env p)]
                                              (str "@param {" t "} " (munge p) " ")))
                                      params))
                         (when tag
-                          (str "@return {" (ts-type env tag) "} "))))]
+                          (str "@return {" (if (ana/ts-guard? tag) (ret-type tag) (ts-type env tag)) "} "))))]
          (when (seq doc) (str "/** " doc "*/ "))))))
 
 (defn- ts-arity-tag
@@ -1076,26 +1090,61 @@
   #?(:clj
      (when (:ts-check (:options @env/*compiler*))
        (when-let [tag (ts-arity-tag (:cljf.esm/ts-returns info) info (count args))]
-         (if-let [[binds _ ret] (ts-signature tag)]
+         (cond
+           ;; a guard's, not cast to its signature (ts-call-signature)
+           (ana/ts-guard? tag) "boolean"
+
+           (ts-signature tag)
            ;; not of a [ts ...] type, which may name the type params, which
            ;; aren't declared here
-           (let [ret (ts-bounded binds ret)]
+           (let [[binds _ ret] (ts-signature tag)
+                 ret (ts-bounded binds ret)]
              (when-not (some #(and (vector? %) (= 'ts (first %))) (tree-seq coll? seq ret))
                (ts-var-type env info (ts-form-tag ret))))
-           (ts-var-type env info tag))))))
+
+           :else (ts-var-type env info tag))))))
+
+(defn- ts-exact-keywords?
+  "For :ts-check, whether analyzed arg is a keyword or keywords it can't be
+  others of: a keyword, a set literal of keywords, or a var defined as
+  either, or as a keyword's var (cljs.analyzer's :cljf.esm/ts-keyword)."
+  [{:keys [op val items info]}]
+  (let [kw? #(or (and (= :const (:op %)) (keyword? (:val %)))
+                 (and (= :var (:op %)) (keyword? (:cljf.esm/ts-keyword (:info %)))))]
+    (case op
+      :const (or (keyword? val) (and (set? val) (seq val) (every? keyword? val)))
+      :set (and (seq items) (every? kw? items))
+      :var (some? (:cljf.esm/ts-keyword info))
+      false)))
 
 (defn- ts-call-signature
   "For :ts-check, the generic function type of a call of var info with args
   args when the arity called has a generic signature ([for ...]): the callee
   is cast to it, so that TypeScript infers its type params from the
-  arguments, checks them and gives the result its type. Not a variadic
-  arity's, whose calls pass a varying number of arguments."
+  arguments, checks them and gives the result its type. Or of a type guard
+  ([is T], its params' tags', any for the others), whose predicate
+  TypeScript narrows its first argument by. A generic guard's only when the
+  arguments its type params are inferred from are exact keywords
+  (ts-exact-keywords?): of a value of a union of them, TypeScript would
+  infer the union, of which its false branch would take none, though the
+  value is one. Not a variadic arity's, whose calls pass a varying number
+  of arguments."
   [env info args]
   #?(:clj
      (when (:ts-check (:options @env/*compiler*))
-       (when-let [tag (get (:cljf.esm/ts-returns info) (count args))]
-         (when (ts-signature tag)
-           (ts-var-type env info tag))))))
+       (let [n (count args)]
+         (when-let [tag (get (:cljf.esm/ts-returns info) n)]
+           (cond
+             (ts-signature tag)
+             (when (or (not (ana/ts-guard? tag))
+                       (let [[binds params] (ts-signature tag)
+                             names (set (take-nth 2 binds))]
+                         (every? (fn [[p arg]] (or (not-any? names (tree-seq coll? seq p)) (ts-exact-keywords? arg)))
+                                 (map vector params args))))
+               (ts-var-type env info tag))
+             (ana/ts-guard? tag) (ts-var-type env info ['fn (mapv #(or % 'any) (or (get (:cljf.esm/ts-params info) n)
+                                                                                   (repeat n nil)))
+                                                         tag])))))))
 
 (defn- ts-fn-value-type
   "For :ts-check, the function type of arg, a var passed as a value, when
@@ -1115,6 +1164,10 @@
                params (get (:cljf.esm/ts-params info) n)]
            (cond
              (ts-signature ret) (ts-var-type env info ret)
+             ;; a type guard's predicate, as ts-call-signature's
+             (ana/ts-guard? ret)
+             (when (pos? n)
+               (ts-var-type env info ['fn (mapv #(or % 'any) (take n (concat params (repeat nil)))) ret]))
              (or ret (some some? params))
              (let [ps (map #(if % (ts-var-type env info %) "any") (take n (concat params (repeat nil))))
                    r  (if ret (ts-var-type env info ret) "any")]
@@ -1126,7 +1179,7 @@
          (let [rets (:cljf.esm/ts-returns info)
                ret  (first (vals rets))]
            (when (and (some? ret) (apply = (vals rets)) (not (ts-signature ret)))
-             (when-let [r (ts-var-type env info ret)]
+             (when-let [r (if (ana/ts-guard? ret) "boolean" (ts-var-type env info ret))]
                (str "((...args: any[]) => " r ")"))))))))
 
 (defn- ts-fn-value-args
@@ -2493,7 +2546,12 @@
                  (ts-call-type env info args))
         ;; and checks of its arguments against its params' (in the calls of
         ;; fns, whatever their arguments)
-        targs  (if (= :var (:op (:fn expr))) (ts-checked-args env info args) (ts-fn-value-args env args))]
+        targs  (if (= :var (:op (:fn expr))) (ts-checked-args env info args) (ts-fn-value-args env args))
+        ;; not a type guard's first, which its signature checks: TypeScript
+        ;; narrows a variable, not a @satisfies expression of it
+        targs  (if (and ts-sig (seq args) (ana/ts-guard? (ts-arity-tag (:cljf.esm/ts-returns info) info (count args))))
+                 (cons (first (ts-fn-value-args env args)) (rest targs))
+                 targs)]
     (emit-wrap env
       (when ts-ret (emits "/** @type {" ts-ret "} */ ("))
       (cond
