@@ -259,8 +259,8 @@
   namespaces (of the compiler's namespaces those it holds, not those that
   left the build): each union's global interface (cljf.ext/union-interface),
   whose properties are its keywords, keyed by their fqns, so that the union's
-  type, I[keyof I], is the merged interface's. A union's keywords are those
-  extend-union adds in any of them, its member unions' included (cycles too,
+  type, I[keyof I] (CljfUnion, any keyword of none), is the merged
+  interface's. A union's keywords are those extend-union adds in any of them, its member unions' included (cycles too,
   which TypeScript's types of each other's interfaces would make any). A
   defunion-by's properties are its variants, the defaliases extend-union
   adds, keyed by the fqns of their keywords at its path (CljfByUnion), of

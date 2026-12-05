@@ -3051,7 +3051,7 @@
      :union U} when it returns the keyword a cljf.ext/defunion-by union U
      (named in namespace ns) tells its maps apart by, of the multimethod's
      i'th argument: a var whose body only reads the union's path of its
-     param tagged ^[U] (cljs.analyzer/ts-reads), or a fn whose body is a
+     param tagged ^[U] or ^[? U] (cljs.analyzer/ts-reads), or a fn whose body is a
      call of one with a param of its own there. nil for any other."
      [env dispatch-fn]
      (core/let [nss    (::ana/namespaces @env/*compiler*)
@@ -3060,8 +3060,7 @@
                            (core/let [info   (try (ana/resolve-var env sym nil) (catch Exception _ nil))
                                       [i path] (:cljf.esm/ts-reads info)
                                       tag    (core/when i (core/some-> (:cljf.esm/ts-params info) core/vals core/first (core/get i)))
-                                      u      (core/when (core/and (core/vector? tag) (core/= 1 (core/count tag)) (core/symbol? (core/first tag)))
-                                               (core/first tag))
+                                      u      (ana/ts-union-tag tag)
                                       uns    (core/when u
                                                (core/if-let [a (core/namespace u)]
                                                  (ana/resolve-ns-alias {:ns (core/get nss (:ns info))} a nil)

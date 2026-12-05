@@ -2207,7 +2207,7 @@
     (println "ts-check-unions skipped: no TypeScript (set CLJF_TEST_NODE_MODULES)")
     (let [dir      (temp-dir)
           src      (doto (io/file dir "src") .mkdirs)
-          lib      "(ns test.un-lib (:require [cljf.ext :refer [defunion extend-union]]))
+          lib      "(ns test.un-lib (:require [cljf.ext :refer [defalias defunion defunion-by extend-union]]))
                     (defunion Kind)
                     (def k-a :a)
                     (extend-union Kind k-a :b)
@@ -2222,7 +2222,9 @@
                     (defunion C1) (defunion C2) (extend-union C1 :c1 C2) (extend-union C2 :c2 C1)
                     (defn gkind ^[for [X any] [fn [X] [or nil Kind]]] [x] (:kind x))
                     (defmulti generic gkind)
-                    (defmulti shadowed (fn [kind] (kind)))"
+                    (defmulti shadowed (fn [kind] (kind)))
+                    (defunion Empty) (defalias EB {:t Empty & any}) (defunion-by EU [:t] EB)
+                    (defn et ^[? Empty] [^[? EU] x] (get x :t))"
           ext      (fn [extend?]
                      (str "(ns test.un-ext (:require [test.un-lib :as lib]))\n"
                           (if extend? "(extend-union lib/Kind :c)" "") "\n"
@@ -2239,7 +2241,8 @@
                     (defmethod lib/shadowed :anything [_] 1)
                     (h :s) (defn c [^[lib/C1] x] x) (c :c2) (c :bogus)
                     (defn ka ^[or :a nil] [x] (when x :a)) (defn kb ^[or :b nil] [x] (when x :b))
-                    (defn ne [x] [(= (ka x) (kb x)) (= :a (kb x))])"
+                    (defn ne [x] [(= (ka x) (kb x)) (= :a (kb x))])
+                    (defn e [^[lib/Empty] k] k) (e :anything) (lib/et {:t :anything})"
           warnings (atom [])
           ms       (- (System/currentTimeMillis) 60000)
           ;; test.un-ext's source modified at ext-ms, the others' at ms: only
@@ -2404,7 +2407,10 @@
                         "(defn t2 ^[keyword] [^[Outer] x] (get x :t)) (defmulti mo2 t2)\n"
                         "(defn t3 ^[keyword] [^[Outer] x] (get x :t :o)) (defmulti mo3 t3)\n"
                         "(defn kind2 ^[Kind] [^[Obj] o] (-> o :data :kind)) (defmulti m4 kind2)\n"
-                        "(def fb :a) (defmulti m6 kind :default fb)\n")
+                        "(def fb :a) (defmulti m6 kind :default fb)\n"
+                        ;; of a param that may be nil
+                        "(defn kn ^[? Kind] [^[? Obj] o] (get-in o [:data :kind])) (defmulti m7 kn)\n"
+                        "(defn kn2 ^[? Kind] [^[or nil Obj] o] (-> o :data :kind)) (defmulti m8 kn2)\n")
           ;; a get of its own
           lib2     (str "(ns test.bm-lib2 (:refer-clojure :exclude [get]) (:require [test.bm-lib :as lib]))\n"
                         "(defn get [_ _] :o) (defn t ^[keyword] [^[lib/Outer] x] (get x :t)) (defmulti m t)\n")
@@ -2427,7 +2433,10 @@
                       "(defmethod lib/m4 :b [o] (num (:name (:data o))))"
                       "(defmethod lib/m6 lib/fb [o] (only-b o))"
                       "(defmethod lib2/m :o [x] (only-b x))"
-                      "(defmethod lib/m6 :b [o] (num (:name (:data o))))"])
+                      "(defmethod lib/m6 :b [o] (num (:name (:data o))))"
+                      "(defmethod lib/m7 :b [o] (num (:name (:data o))))"
+                      "(defmethod lib/m7 nil [o] (num (:name (:data o))))"
+                      "(defmethod lib/m8 :b [o] (num (:name (:data o))))"])
           warnings (atom [])]
       (binding [esm/*generated-sources* (into {} [(write-source! src 'test.bm uses (System/currentTimeMillis))
                                                   (write-source! src 'test.bm-lib lib (System/currentTimeMillis))
@@ -2438,13 +2447,14 @@
         (esm/build {:main 'test.bm :output-dir (str (io/file dir "out")) :watch-dirs [(str src)]
                     :ts-check {:tsc test-tsc}}))
       (testing "a defmethod's param is its dispatch value's variant of a cljf.ext/defunion-by union when the
-                multimethod dispatches on a fn that only reads the union's path of its param tagged with it, or on a
+                multimethod dispatches on a fn that only reads the union's path of its param tagged with it (or with it
+                or nil, of whose nil dispatch value it isn't), or on a
                 fn calling one with that param: of a keyword or a var of one, not of the default, nor of a param with
                 its own tag, nor of a dispatch fn that reads the path of an untagged param, with a get of its own or a
                 get with a default value. A defunion-by is another's variant of its fallback's keyword at the other's
                 path, as all of its variants"
         (is (= [[4 "TS1360"] [5 "TS1360"] [6 "TS1360"] [10 "TS1360"] [11 "TS1360"] [12 "TS1360"] [14 "TS1360"]
-                [16 "TS1360"] [19 "TS1360"]]
+                [16 "TS1360"] [19 "TS1360"] [20 "TS1360"] [22 "TS1360"]]
                (mapv (fn [[line message]] [line (re-find #"TS\d+" message)]) (sort @warnings)))
             (pr-str @warnings))))))
 
@@ -2604,7 +2614,7 @@
                   (.setLastModified b (+ now 3600))
                   (is (= [[2 "TS2345"]] (lines (wait #(= "ts-check" (:type %))))))
                   (reset! events [])
-                  (spit a (a-src ""))
+                  (spit a (a-src "(extend-union U :v)\n"))
                   (.setLastModified a (+ now 3700))
                   (let [checked (wait #(= "ts-check" (:type %)))]
                     (is (= 2 (:checked checked)))

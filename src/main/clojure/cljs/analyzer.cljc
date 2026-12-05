@@ -2090,11 +2090,28 @@ x                          (not (contains? ret :info)))
         [(ts (first tags))]
         (into '[or] (map ts) (sort-by str tags))))))
 
+(defn ts-union-tag
+  "For :ts-check, the name U of param type tag tag ^[U], or of one that may be
+  nil, ^[? U] or ^[or U nil], else nil: of a dispatch fn's param of a
+  cljf.ext/defunion-by union, whose methods' params a keyword dispatch value
+  types as its variant, as a nil param dispatches on nil."
+  [tag]
+  (when (vector? tag)
+    (let [[a b c] tag]
+      (case (count tag)
+        1 (when (symbol? a) a)
+        2 (when (and (= '? a) (symbol? b)) b)
+        3 (when (= 'or a)
+            (cond (and (nil? c) (symbol? b)) b
+                  (and (nil? b) (symbol? c)) c))
+        nil))))
+
 (defn- ts-reads
   "For :ts-check, of a fn of one fixed arity (its analyzed :methods) whose
   body only reads a key path of a param, (get-in p [:k ...]), (get p :k),
   (:k p) or (-> p :k ...), [i path] of the param at index i and the path's
-  keywords, when the param's tag is a cljf.ext/defunion-by's of the path,
+  keywords, when the param's tag is a cljf.ext/defunion-by's of the path
+  (or one of it or nil, ts-union-tag),
   else nil: the dispatch fn of a multimethod whose methods' params
   cljs.core/defmethod types by their dispatch value. get, get-in and -> are
   cljs.core's, not a param's, a namespace's own or another's of the name.
@@ -2121,8 +2138,8 @@ x                          (not (contains? ret :info)))
                    (= 'cljs.core/get-in op) (when (== 1 (count more)) (first more))
                    (= 'cljs.core/-> op) (vec more)))
           i    (when (symbol? p) (first (keep-indexed #(when (= p %2) %1) params)))
-          ;; the union the param's ^[U] names, [ns name]
-          [u]  (when i (:param-tags (meta (nth params i))))
+          ;; the union the param's ^[U] or ^[? U] names
+          u    (when i (ts-union-tag (:param-tags (meta (nth params i)))))
           uns  (when (symbol? u)
                  (if-let [a (namespace u)] (resolve-ns-alias env a nil) (-> env :ns :name)))]
       (when (and uns (vector? path) (seq path) (every? keyword? path)

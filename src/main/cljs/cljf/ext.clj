@@ -166,9 +166,10 @@
 
   Defines an open union of keywords for :ts-check: a type tag name, as a
   defalias', whose keywords are those that extend-union adds to it, in this
-  namespace or any other the build compiles. A namespace defines a union
-  that the namespaces requiring it extend, each with its own keywords, as
-  their defmethods extend a multimethod.
+  namespace or any other the build compiles (any keyword when it compiles
+  none that does). A namespace defines a union that the namespaces
+  requiring it extend, each with its own keywords, as their defmethods
+  extend a multimethod.
 
     (defunion ObjectType)
     (defn object-type ^[or nil ObjectType] [object] ...)
@@ -183,7 +184,7 @@
           i  (union-interface ns name)]
       (swap! @(requiring-resolve 'cljs.env/*compiler*)
         update-in [:cljs.analyzer/namespaces ns :cljf.esm/ts-unions] (fnil conj #{}) name)
-      (add-alias! &env &form name ['ts (str i "[keyof " i "]")])))
+      (add-alias! &env &form name ['ts (str "CljfUnion<" i ">")])))
   nil)
 
 (defn- alias-of
