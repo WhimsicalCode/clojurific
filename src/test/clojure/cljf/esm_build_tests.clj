@@ -2414,7 +2414,22 @@
                         ;; Outer's :t, or its Obj variant's kind
                         "(defalias P {:t :p :n number & any}) (extend-union Outer P) (def ko :o)\n"
                         "(defn ok ^[keyword] [^[? Outer] x] (if (= :o (:t x)) (get-in x [:data :kind]) (:t x))) (defmulti mn ok)\n"
-                        "(defn ok2 ^[keyword] [^[Outer] x] (if (= (get x :t) ko) (-> x :data :kind) (get x :t))) (defmulti mn2 ok2)\n")
+                        "(defn ok2 ^[keyword] [^[Outer] x] (if (= (get x :t) ko) (-> x :data :kind) (get x :t))) (defmulti mn2 ok2)\n"
+                        ;; another of Outer's, of :r, whose :p is P's :t too; a case over both
+                        ;; a plain variant of :r too, ahead of R
+                        "(defalias RP {:t :r :z number}) (extend-union Outer RP)\n"
+                        "(defalias RB {:t :r :r [or :r1 :p :r]}) (defunion-by R [:r] RB) (extend-union Outer R)\n"
+                        "(defalias R1 [and RB {:r :r1 :m number}]) (defalias R2 [and RB {:r :p :s string}]) (extend-union R R1 R2)\n"
+                        "(defn oc ^[keyword] [^[Outer] x] (case (:t x) :o (get-in x [:data :kind]) :r (:r x) (:t x))) (defmulti mc oc)\n"
+                        ;; of a key of a map param, destructured
+                        "(defn pk [{:keys [o]}] (kn o)) (defmulti mp pk) (defmulti mp2 (fn [_db {:keys [o]}] (kn o)))\n"
+                        "(defmulti mp3 (fn [{x :o}] (kind x))) (defn pc [{:keys [x]}] (oc x)) (defmulti mpc pc)\n"
+                        ;; not of a key with a default, a param a local shadows, nor a case of a default only
+                        "(defmulti mpo (fn [{:keys [o] :or {o nil}}] (kn o))) (defn sh [^[? Obj] o {:keys [o]}] (get-in o [:data :kind])) (defmulti msh sh)\n"
+                        "(defn dc [m] (case (:k m) (:k m))) (defmulti md dc)\n"
+                        "(defn sg [^[? Obj] o {:keys [get-in]}] (get-in o [:data :kind])) (defmulti msg sg)\n"
+                        ;; of the last param binding a name
+                        "(defmulti mdd (fn [{:keys [o]} {:keys [o]}] (kn o))) (defn dd [{:keys [o]} {:keys [o]}] (kn o)) (defmulti mdd2 dd)\n")
           ;; a get of its own
           lib2     (str "(ns test.bm-lib2 (:refer-clojure :exclude [get]) (:require [test.bm-lib :as lib]))\n"
                         "(defn get [_ _] :o) (defn t ^[keyword] [^[lib/Outer] x] (get x :t)) (defmulti m t)\n")
@@ -2445,7 +2460,23 @@
                       "(defmethod lib/mn :a [x] (only-b x))"
                       "(defmethod lib/mn :p [x] (only-b x))"
                       "(defmethod lib/mn2 :b [x] (only-b x)) (defmethod lib/mn2 :p [x] (num (:n x)))"
-                      "(defmethod lib/mn2 :a [x] (only-b x))"])
+                      "(defmethod lib/mn2 :a [x] (only-b x))"
+                      "(defmethod lib/mc :b [x] (only-b x)) (defmethod lib/mc :r1 [x] (num (:m x)))"
+                      "(defmethod lib/mc :r1 [x] (only-b x))"
+                      "(defn only-p [^[lib/P] x] x) (defmethod lib/mc :p [x] (only-p x))"
+                      (str "(defmethod lib/mp :b [{:keys [o z]}] (only-b o)) (defmethod lib/mp2 :b [_ {:keys [o]}] (only-b o))"
+                           " (defmethod lib/mp3 :b [{x :o}] (only-b x))")
+                      "(defmethod lib/mp :a [{:keys [o]}] (only-b o))"
+                      "(defmethod lib/mp2 :a [_ {:keys [o]}] (only-b o))"
+                      "(defmethod lib/mp3 :a [{x :o}] (only-b x))"
+                      "(defmethod lib/mpc :b [{:keys [x]}] (only-b x)) (defmethod lib/mpc :r1 [{:keys [x]}] (num (:m x)))"
+                      "(defmethod lib/mpc :r1 [{:keys [x]}] (only-b x))"
+                      "(defn only-rr [^[lib/R :r] x] x) (defmethod lib/mc :r [x] (only-rr x))"
+                      "(defmethod lib/mpo :a [{:keys [o]}] (only-b o)) (defmethod lib/msh :a [o _] (only-b o))"
+                      "(defmethod lib/msg :a [o _] (only-b o))"
+                      "(defmethod lib/mdd :a [{:keys [o]} _] (only-b o)) (defmethod lib/mdd2 :a [{:keys [o]} _] (only-b o))"
+                      "(defmethod lib/mdd :a [_ {:keys [o]}] (only-b o))"
+                      "(defmethod lib/mdd2 :a [_ {:keys [o]}] (only-b o))"])
           warnings (atom [])]
       (binding [esm/*generated-sources* (into {} [(write-source! src 'test.bm uses (System/currentTimeMillis))
                                                   (write-source! src 'test.bm-lib lib (System/currentTimeMillis))
@@ -2462,11 +2493,16 @@
                 its own tag, nor of a dispatch fn that reads the path of an untagged param, with a get of its own or a
                 get with a default value. A defunion-by is another's variant of its fallback's keyword at the other's
                 path, as all of its variants. A dispatch fn reading the union's path, or for one of its keywords whose
-                variant is a defunion-by the variant's path, types a method of a keyword at the union's path as the
-                union's variant, else as the nested union's"
+                variant is a defunion-by the variant's path (an if's or a case's), types a method of a keyword as the
+                variant of each union with it at its path. A dispatch fn passing a key of a map param it destructures to
+                such a fn types a method's param as a map of the variant at the key, not of a key with a default, and a
+                keyword whose branch reads a nested union's path as that union's variant only. Not of a read or op a
+                local shadows, but of the last param binding the name"
         (is (= [[4 "TS1360"] [5 "TS1360"] [6 "TS1360"] [10 "TS1360"] [11 "TS1360"] [12 "TS1360"] [14 "TS1360"]
                 [16 "TS1360"] [19 "TS1360"] [20 "TS1360"] [22 "TS1360"]
-                [24 "TS1360"] [25 "TS1360"] [27 "TS1360"]]
+                [24 "TS1360"] [25 "TS1360"] [27 "TS1360"]
+                [29 "TS1360"] [30 "TS1360"] [32 "TS1360"] [33 "TS1360"] [34 "TS1360"] [36 "TS1360"]
+                [41 "TS1360"] [42 "TS1360"]]
                (mapv (fn [[line message]] [line (re-find #"TS\d+" message)]) (sort @warnings)))
             (pr-str @warnings))))))
 

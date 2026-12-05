@@ -2138,59 +2138,129 @@ x                          (not (contains? ret :info)))
   [ns n]
   (get-in @env/*compiler* [::namespaces ns :cljf.esm/ts-by-unions n :by]))
 
+(defn ts-map-key
+  "The keys of map destructuring form m it binds symbol s to: [k] of its
+  :keys or of a {s k} entry, [] of its :as, else nil, as of one with an :or
+  default, which the map needn't have."
+  [m s]
+  (when (and (map? m) (symbol? s) (not (contains? (:or m) s)))
+    (cond
+      (= s (:as m)) []
+      (and (nil? (namespace s)) (some #{s} (:keys m))) [(keyword (name s))]
+      :else (some (fn [[b k]] (when (and (= s b) (keyword? k)) [k])) m))))
+
 (defn- ts-reads
-  "For :ts-check, of a fn of one fixed arity (its analyzed :methods) whose
-  body only reads a key path of a param (ts-read), [i path] of the param at
-  index i and the path's keywords, when the param's tag is a
-  cljf.ext/defunion-by's of the path (or one of it or nil, ts-union-tag),
+  "For :ts-check, of a fn of one fixed arity (its analyzed :methods) that
+  only reads the key path a cljf.ext/defunion-by union U tells its maps
+  apart by, of its param tagged ^[U] (or ^[? U], ts-union-tag), {:arg i
+  :path path :ns ns :union U} of the param at index i and U's namespace,
   else nil: the dispatch fn of a multimethod whose methods' params
-  cljs.core/defmethod types by their dispatch value. Of one whose body is
-  (if (= k read) other-read read), reading the path of the union's variant
-  of keyword k (a keyword or a var defined as one) when that's a
-  defunion-by too, as an item's type or its file's, [i path {:key k :ns ns
-  :union V}] of that variant V. As it depends on the unions' paths, a change
-  of them changes the fn's namespace's API (cljf.esm), which its
-  multimethods' namespaces type theirs by."
+  cljs.core/defmethod types by their dispatch value. Its body is
+  - a read of the path (ts-read),
+  - (if (= k read) other read), either way round, or (case read k other
+    ... read), reading for each keyword k (of if's, a keyword or a var
+    defined as one) the path of U's variant of k, which is a defunion-by V
+    too, as an item's type or its file's: with :nested [{:key k :path p
+    :ns ns :union V} ...], or
+  - a call of such a fn with a param or a key of a map param the fn
+    destructures, as (defn f [{:keys [x]}] (g x)): the called fn's, of the
+    param, with :prefix [:x], the keys the methods' param is a map of the
+    variant at.
+  As it depends on the unions' paths, a change of them changes the fn's
+  namespace's API (cljf.esm), which its multimethods' namespaces type
+  theirs by."
   [env methods]
   (when (== 1 (count methods))
     (let [[params & body] (:form (first methods))
-          form   (when (and (vector? params) (not-any? '#{&} params) (== 1 (count body)))
-                   (first body))
-          direct (ts-read env params form)
-          ;; (if (= k read) other read), either way round
-          nested (when (and (not direct) (seq? form) (= 'if (first form)) (== 4 (count form)))
-                   (let [[_ test then else] form
-                         [eq a b] (when (seq? test) test)
-                         [k r]    (if (ts-read env params b) [a b] [b a])
-                         k        (if (symbol? k)
-                                    (when-not (some #{k} params)
-                                      (:cljf.esm/ts-keyword (try (resolve-var env k nil)
-                                                                 (catch #?(:clj Exception :cljs :default) _ nil))))
-                                    k)
-                         read     (ts-read env params r)
-                         other    (ts-read env params then)]
-                     (when (and (seq? test) (== 3 (count test)) (= 'cljs.core/= (ts-read-op env params eq))
-                                (keyword? k) read (= read (ts-read env params else))
-                                other (= (first read) (first other)))
-                       {:read read :key k :path (second other)})))
-          [p path] (or direct (:read nested))
-          i    (when p (first (keep-indexed #(when (= p %2) %1) params)))
+          form    (when (and (vector? params) (not-any? '#{&} params) (== 1 (count body)))
+                    (first body))
+          resolve #(try (resolve-var env % nil) (catch #?(:clj Exception :cljs :default) _ nil))
+          index   (fn [p] (first (keep-indexed #(when (= p %2) %1) params)))
+          ;; the locals map destructuring form m binds
+          bound   (fn [m]
+                    (concat (map #(symbol (name %)) (concat (:keys m) (:strs m) (:syms m)))
+                            (when (:as m) [(:as m)])
+                            (filter symbol? (tree-seq coll? seq (remove keyword? (keys m))))))
+          ;; fn's destructuring of map params, (let [{:keys [x]} p__1 ...] body),
+          ;; none when it binds a local of a param's name, which shadows it
+          [binds form] (let [[l bv b & more] (when (seq? form) form)
+                             binds (partition 2 bv)]
+                         (if (and (= 'cljs.core/let l) (vector? bv) (seq bv) (even? (count bv)) (some? b) (nil? more)
+                                  (every? (fn [[m p]] (and (map? m) (index p))) binds))
+                           (when-not (some (fn [[m]] (some index (bound m))) binds)
+                             [binds b])
+                           [nil form]))
+          ;; the params and the locals the destructuring binds, which no read
+          ;; or op names (ts-read)
+          scope   (into (vec params) (mapcat (comp bound first)) binds)
+          ;; [i keys] of symbol s, a param or a key of one fn destructures, the
+          ;; last's, which shadows earlier ones
+          local   (fn [s]
+                    (if-let [i (index s)]
+                      [i []]
+                      (some (fn [[m p]] (when-let [ks (ts-map-key m s)] [(index p) ks])) (reverse binds))))
+          direct  (ts-read env scope form)
+          ;; [read default [[k other] ...]] of (if (= k read) other read), either
+          ;; way round, or (case read k other ... read)
+          [r default clauses]
+          (when (and (not direct) (seq? form))
+            (cond
+              (and (= 'if (first form)) (== 4 (count form)))
+              (let [[_ test then else] form
+                    [eq a b] (when (seq? test) test)
+                    [k r]    (if (ts-read env scope b) [a b] [b a])
+                    k        (if (and (symbol? k) (not (index k))) (:cljf.esm/ts-keyword (resolve k)) k)]
+                (when (and (seq? test) (== 3 (count test)) (= 'cljs.core/= (ts-read-op env scope eq)))
+                  [r else [[k then]]]))
+
+              (= 'cljs.core/case (ts-read-op env scope (first form)))
+              (let [[_ r & clauses] form]
+                (when (odd? (count clauses))
+                  [r (last clauses) (partition 2 (butlast clauses))]))))
+          branched (when (seq clauses)
+                     (let [read (ts-read env scope r)]
+                       (when (and read (= read (ts-read env scope default))
+                                  (every? (fn [[k other]] (and (keyword? k) (= (first read) (first (ts-read env scope other)))))
+                                          clauses)
+                                  (apply distinct? (map first clauses)))
+                         read)))
+          [p path] (or direct branched)
+          i    (when p (index p))
           ;; the union the param's ^[U] or ^[? U] names
           u    (when i (ts-union-tag (:param-tags (meta (nth params i)))))
           uns  (when (symbol? u)
                  (if-let [a (namespace u)] (resolve-ns-alias env a nil) (-> env :ns :name)))
           un   (when uns (symbol (name u)))]
-      (when (and uns (= path (ts-by-union-path uns un)))
-        (if-not nested
-          [i path]
-          ;; the union's variant of the keyword, a defunion-by of the other path
-          (let [key (subs (str (:key nested)) 1)
-                [vns vn] (some (fn [[_ {:cljf.esm/keys [ts-union-members]}]]
-                                 (some #(when (and (map? %) (= key (:key %))) (:alias %))
-                                       (get ts-union-members [uns un])))
-                               (::namespaces @env/*compiler*))]
-            (when (and vns (= (:path nested) (ts-by-union-path vns vn)))
-              [i path {:key (:key nested) :ns vns :union vn}])))))))
+      (if (and uns (= path (ts-by-union-path uns un)))
+        (let [read {:arg i :path path :ns uns :union un}]
+          (if-not branched
+            read
+            ;; each keyword's variants of the union that are defunion-bys of the
+            ;; path its branch reads, of any namespace's extend-union
+            (let [nested (map (fn [[k other]]
+                                (let [key   (subs (str k) 1)
+                                      vpath (second (ts-read env scope other))]
+                                  (->> (::namespaces @env/*compiler*)
+                                       (mapcat (fn [[_ {:cljf.esm/keys [ts-union-members]}]]
+                                                 (keep #(when (and (map? %) (= key (:key %))) (:alias %))
+                                                       (get ts-union-members [uns un]))))
+                                       (filter (fn [[vns vn]] (= vpath (ts-by-union-path vns vn))))
+                                       distinct
+                                       (sort-by str)
+                                       (map (fn [[vns vn]] {:key k :path vpath :ns vns :union vn})))))
+                              clauses)]
+              (when (every? seq nested)
+                (assoc read :nested (vec (apply concat nested)))))))
+        ;; a call of such a fn
+        (let [[f s & more] (when (seq? form) form)]
+          (when (and (symbol? f) (symbol? s) (nil? more) (not (local f)) (not (get-expander f env)))
+            (let [{:keys [arg prefix] :as read} (:cljf.esm/ts-reads (resolve f))
+                  [i ks] (local s)]
+              (when (and read i (zero? arg))
+                (let [ks (into ks prefix)]
+                  (cond-> (assoc read :arg i)
+                    true (dissoc :prefix)
+                    (seq ks) (assoc :prefix ks)))))))))))
 
 (defmethod parse 'def
   [op env form _ _]
