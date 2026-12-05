@@ -1584,15 +1584,17 @@
 
 (defn- and-of-local?
   "Whether ast is an and whose first form is a local, (if x y x), as
-  cljs.core/and expands to."
+  cljs.core/and expands to, or one that's false or nil when its test isn't
+  true, (if x y false), as it expands to of a type guard's call."
   [{:keys [op test else unchecked]}]
   (and (= :if op) (not unchecked)
-       (= :local (:op test))
-       (= (dissoc test :env) (dissoc else :env))))
+       (or (and (= :local (:op test))
+                (= (dissoc test :env) (dissoc else :env)))
+           (falsey-constant? else))))
 
 (defn- emit-test
-  "Emits if's test, as a JavaScript boolean: (if x y x) of an and as
-  truth_(x) && its then's test, which narrows x in the if's branches (for
+  "Emits if's test, as a JavaScript boolean: (if x y x) of an and, or (if x
+  y false), as x's test && its then's test, which narrows x in the if's branches (for
   :ts-check's TypeScript), the value truthy exactly when the and's is. A
   test is parenthesized when paren?, as an operand."
   [env test paren?]

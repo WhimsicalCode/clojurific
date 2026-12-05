@@ -2539,7 +2539,10 @@
                       "(defn f12 [^[lib/Obj] o] (when (lib/kind? o lib/ka) (only-a o)))"
                       "(defn f13 [^[lib/Obj] o ^[lib/Kind] k] (if (lib/kind? o k) nil (only-a o)))"
                       "(defn takes-num-fn [^[fn [number] string] f] f) (defn f14 [] (takes-num-fn lib/a?))"
-                      "(defn f15 [x] (if (lib/absent? x) nil x))"])
+                      "(defn f15 [x] (if (lib/absent? x) nil x))"
+                      "(defn f16 [^[lib/Obj] o x] (when (and (lib/a? o) x) (only-a o)))"
+                      "(defn f17 [^[lib/Obj] o x] (when (and (lib/a? o) x (:k x)) (only-b o)))"
+                      "(defn f18 [^[lib/Obj] o x] (and (lib/a? o) (:k x) (only-a o)))"])
           warnings (atom [])]
       (binding [esm/*generated-sources* (into {} [(write-source! src 'test.tg uses (System/currentTimeMillis))
                                                   (write-source! src 'test.tg-lib lib (System/currentTimeMillis))])
@@ -2553,9 +2556,10 @@
                 branch and to the rest in the else branch, and an and's in the forms after it. Its body returns a
                 boolean. A tagged first param narrows too, a generic one's only of exact keywords (of a value of
                 the union, its false branch isn't narrowed), [is nil] is a guard, and a guard passed as a value is
-                its predicate"
+                its predicate. An and of a guard's call and other forms, booleans or not, narrows in them and as a
+                when's test, in its body"
         (is (= [[5 "TS1360"] [5 "TS1360"] [8 "TS1360"] [9 "TS1360"] [11 "TS1360"] [12 "TS2322"] [12 "TS2322"]
-                [16 "TS1360"] [17 "TS1360"]]
+                [16 "TS1360"] [17 "TS1360"] [20 "TS1360"]]
                (mapv (fn [[line message]] [line (re-find #"TS\d+" message)]) (sort @warnings)))
             (pr-str @warnings))))))
 

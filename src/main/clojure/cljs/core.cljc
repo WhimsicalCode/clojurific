@@ -1029,6 +1029,22 @@
     (#{:var :js-var :local :invoke :const :host-field :host-call :js :quote} (:op ast))
     ('#{boolean seq} (cljs.analyzer/infer-tag env ast))))
 
+#?(:clj
+   (core/defn- ts-guard-call?
+     "For :ts-check, whether form is a call of a type guard (an [is T] tag's
+     arity, cljs.analyzer/ts-guard?), which returns a boolean."
+     [env form]
+     (core/and (:ts-check (:options @env/*compiler*))
+               (core/seq? form) (core/symbol? (core/first form))
+               (core/not (core/contains? (:locals env) (core/first form)))
+               (core/nil? (ana/get-expander (core/first form) env))
+               (core/let [v (try (ana/resolve-var (dissoc env :locals) (core/first form) nil)
+                                 (catch Exception _ nil))
+                          n (core/count (core/rest form))
+                          rets (:cljf.esm/ts-returns v)]
+                 (core/and (:fn-var v) (core/not (:dynamic v))
+                           (ana/ts-guard? (if (core/contains? rets n) (core/get rets n) (:variadic rets))))))))
+
 (core/defmacro and
   "Evaluates exprs one at a time, from left to right. If a form
   returns logical false (nil or false), and returns that value and
@@ -1043,8 +1059,14 @@
      ;; :ts-check's TypeScript narrows it in the forms after it (a boolean
      ;; one's temporary is optimized away, into &&: and-or/optimize)
      `(if ~x (and ~@next) ~x)
-     `(let [and# ~x]
-        (if and# (and ~@next) and#)))))
+     (if #?(:clj (ts-guard-call? &env x) :cljs false)
+       ;; a type guard's call, a boolean, false when it isn't true: tested
+       ;; itself rather than bound to a temporary, so that its narrowing
+       ;; reaches the forms after it, and as an if's test, its branch
+       ;; (cljs.compiler/emit-test)
+       `(if ~x (and ~@next) false)
+       `(let [and# ~x]
+          (if and# (and ~@next) and#))))))
 
 (core/defmacro or
   "Evaluates exprs one at a time, from left to right. If a form
