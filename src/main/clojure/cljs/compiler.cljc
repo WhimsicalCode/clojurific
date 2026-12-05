@@ -1257,18 +1257,40 @@
       x (any? variants (str "([Extract<" x ", " variants ">] extends [never] ? " variants " : Extract<" x ", " variants ">)"))
       :else variants)))
 
+(defn- ts-guarded-type
+  "For :ts-check, the type of cond->'s threaded value bound again in the step of
+  a test calling a type guard of its expression, local x (cljs.core/cond->'s
+  :cljf.esm/ts-guarded): of the value's type, its members of x's type as the
+  guard has narrowed it there (typeof), or the value's own when it has none
+  (it isn't what the guard tested). An any value's is x's. env, the let's,
+  has x."
+  [env {:keys [init]} x]
+  (let [type-of #(let [n (str (munge %))]
+                   (when (re-matches #"[A-Za-z_$][\w$]*" n) (str "typeof " n)))
+        g (when (= :local (:op init)) (type-of (:info init)))
+        x (some-> (get-in env [:locals x]) type-of)]
+    (when (and g x)
+      (str "(0 extends (1 & " g ") ? " x " : ([Extract<" g ", " x ">] extends [never] ? "
+           g " : Extract<" g ", " x ">))"))))
+
 (defn- bound-ts-type
   "For :ts-check, the TypeScript type binding is given where it's bound, of
-  its bound-tag, any for ^js, or of a case branch's narrowing (ts-case-type);
-  env resolves the tag's names."
+  its bound-tag, any for ^js, or of a case branch's narrowing (ts-case-type)
+  or a cond-> step's (ts-guarded-type); env resolves the tag's names."
   [env binding]
   #?(:clj
      (when (:ts-check (:options @env/*compiler*))
-       (if-let [narrowing (:cljf.esm/ts-case (meta (:name binding)))]
-         (when (= :let (:local binding))
-           (ts-case-type binding narrowing))
-         (when-let [tag (bound-tag binding)]
-           (if (vector? tag) (ts-type env tag) "any"))))))
+       (let [m (meta (:name binding))]
+         (cond
+           (:cljf.esm/ts-case m)
+           (when (= :let (:local binding))
+             (ts-case-type binding (:cljf.esm/ts-case m)))
+           (:cljf.esm/ts-guarded m)
+           (when (= :let (:local binding))
+             (ts-guarded-type env binding (:cljf.esm/ts-guarded m)))
+           :else
+           (when-let [tag (bound-tag binding)]
+             (if (vector? tag) (ts-type env tag) "any")))))))
 
 (defn- emit-bound-init
   "Emits the init of binding, cast to its bound-ts-type t if it has one."

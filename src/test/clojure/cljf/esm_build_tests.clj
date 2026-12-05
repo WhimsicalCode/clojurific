@@ -2520,7 +2520,8 @@
                         "(defn a? ^[is A] [o] (= :a (kind o)))\n"
                         "(defn kind? ^[for [K Kind] [fn [any K] [is [Obj K]]]] [o k] (= k (kind o)))\n"
                         "(defn tagged-a? ^[is A] [^[Obj] o] (= :a (kind o))) (def ka :a)\n"
-                        "(defn absent? ^[is nil] [x] (nil? x))\n")
+                        "(defn absent? ^[is nil] [x] (nil? x))\n"
+                        "(defn touch ^[for [T Obj] [fn [T] T]] [o] o) (defn reset ^[Obj] [^[Obj] o] o)\n")
           uses     (string/join "\n"
                      ["(ns test.tg (:require [test.tg-lib :as lib]))"
                       "(defn only-a [^[lib/A] x] x) (defn only-b [^[lib/B] x] x)"
@@ -2542,7 +2543,15 @@
                       "(defn f15 [x] (if (lib/absent? x) nil x))"
                       "(defn f16 [^[lib/Obj] o x] (when (and (lib/a? o) x) (only-a o)))"
                       "(defn f17 [^[lib/Obj] o x] (when (and (lib/a? o) x (:k x)) (only-b o)))"
-                      "(defn f18 [^[lib/Obj] o x] (and (lib/a? o) (:k x) (only-a o)))"])
+                      "(defn f18 [^[lib/Obj] o x] (and (lib/a? o) (:k x) (only-a o)))"
+                      "(defn f19 [^[lib/Obj] o] (cond-> o (lib/a? o) only-a))"
+                      "(defn f20 [^[lib/Obj] o] (cond-> o (lib/a? o) only-b))"
+                      "(defn f21 [^[lib/Obj] o] (cond-> o (lib/kind? o :b) (only-b) (lib/a? o) only-a))"
+                      "(defn f22 [^[lib/Obj] o] (cond-> o (= :a (lib/kind o)) only-a))"
+                      "(defn f23 [^[lib/Obj] o ^[lib/Obj] p] (cond-> o (lib/a? p) only-a))"
+                      "(defn f24 [o] (cond-> o (lib/a? o) only-b))"
+                      "(defn f25 [^[lib/Obj] o] (cond-> o true lib/reset (lib/a? o) only-a))"
+                      "(defn f26 [^[lib/Obj] o] (cond-> o true (lib/touch) (lib/a? o) only-a))"])
           warnings (atom [])]
       (binding [esm/*generated-sources* (into {} [(write-source! src 'test.tg uses (System/currentTimeMillis))
                                                   (write-source! src 'test.tg-lib lib (System/currentTimeMillis))])
@@ -2557,9 +2566,13 @@
                 boolean. A tagged first param narrows too, a generic one's only of exact keywords (of a value of
                 the union, its false branch isn't narrowed), [is nil] is a guard, and a guard passed as a value is
                 its predicate. An and of a guard's call and other forms, booleans or not, narrows in them and as a
-                when's test, in its body"
+                when's test, in its body. A cond-> test calling a guard of its expression, a local, narrows the
+                threaded value in its step while the steps before it return their argument's type (a generic
+                [fn [T] T]), not a test of another local or one that isn't a guard's call; an untagged value is
+                narrowed to the guard's type"
         (is (= [[5 "TS1360"] [5 "TS1360"] [8 "TS1360"] [9 "TS1360"] [11 "TS1360"] [12 "TS2322"] [12 "TS2322"]
-                [16 "TS1360"] [17 "TS1360"] [20 "TS1360"]]
+                [16 "TS1360"] [17 "TS1360"] [20 "TS1360"] [23 "TS1360"] [25 "TS1360"] [26 "TS1360"] [27 "TS1360"]
+                [28 "TS1360"]]
                (mapv (fn [[line message]] [line (re-find #"TS\d+" message)]) (sort @warnings)))
             (pr-str @warnings))))))
 

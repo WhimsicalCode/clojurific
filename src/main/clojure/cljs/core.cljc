@@ -98,7 +98,7 @@
       if-let if-not letfn
       memfn
       when when-first when-let when-not while
-      cond-> cond->> as-> some-> some->>
+      cond->> as-> some-> some->>
       if-some when-some]))
 
 #?(:cljs
@@ -443,23 +443,6 @@
         (when ~test
           ~@body
           (recur)))))
-
-#?(:cljs
-   (core/defmacro cond->
-     "Takes an expression and a set of test/form pairs. Threads expr (via ->)
-     through each form for which the corresponding test
-     expression is true. Note that, unlike cond branching, cond-> threading does
-     not short circuit after the first true test expression."
-     [expr & clauses]
-     (core/assert (even? (count clauses)))
-     (core/let [g (gensym)
-                steps (map (core/fn [[test step]] `(if ~test (-> ~g ~step) ~g))
-                        (partition 2 clauses))]
-       `(let [~g ~expr
-              ~@(interleave (repeat g) (butlast steps))]
-          ~(if (empty? steps)
-             g
-             (last steps))))))
 
 #?(:cljs
    (core/defmacro cond->>
@@ -1030,20 +1013,46 @@
     ('#{boolean seq} (cljs.analyzer/infer-tag env ast))))
 
 #?(:clj
+   (core/defn- ts-call-tag
+     "For :ts-check, the params vector tag of the arity of a var's function
+     that form calls (cljs.analyzer's :cljf.esm/ts-returns), or nil: not of a
+     local's, a macro's or a dynamic var's."
+     [env form]
+     (core/when (core/and (:ts-check (:options @env/*compiler*))
+                          (core/seq? form) (core/symbol? (core/first form))
+                          (core/not (core/contains? (:locals env) (core/first form)))
+                          (core/nil? (ana/get-expander (core/first form) env)))
+       (core/let [v (try (ana/resolve-var (dissoc env :locals) (core/first form) nil)
+                         (catch Exception _ nil))
+                  n (core/count (core/rest form))
+                  rets (:cljf.esm/ts-returns v)]
+         (core/when (core/and (:fn-var v) (core/not (:dynamic v)))
+           (if (core/contains? rets n)
+             (core/get rets n)
+             (core/when (core/>= n (:max-fixed-arity v 0)) (:variadic rets))))))))
+
+#?(:clj
    (core/defn- ts-guard-call?
      "For :ts-check, whether form is a call of a type guard (an [is T] tag's
      arity, cljs.analyzer/ts-guard?), which returns a boolean."
      [env form]
-     (core/and (:ts-check (:options @env/*compiler*))
-               (core/seq? form) (core/symbol? (core/first form))
-               (core/not (core/contains? (:locals env) (core/first form)))
-               (core/nil? (ana/get-expander (core/first form) env))
-               (core/let [v (try (ana/resolve-var (dissoc env :locals) (core/first form) nil)
-                                 (catch Exception _ nil))
-                          n (core/count (core/rest form))
-                          rets (:cljf.esm/ts-returns v)]
-                 (core/and (:fn-var v) (core/not (:dynamic v))
-                           (ana/ts-guard? (if (core/contains? rets n) (core/get rets n) (:variadic rets))))))))
+     (ana/ts-guard? (ts-call-tag env form))))
+
+#?(:clj
+   (core/defn- ts-preserving-step?
+     "For :ts-check, whether -> threading a value into step calls a function
+     whose tag says it returns its first argument's type, a generic signature
+     [for [T bound] [fn [T ...] T]]."
+     [env step]
+     (core/let [tag (ts-call-tag env (if (core/seq? step)
+                                       (core/list* (core/first step) 'x (core/rest step))
+                                       (core/list step 'x)))
+                f   (core/when (core/and (core/vector? tag) (= 'for (core/first tag))) (core/nth tag 2 nil))
+                p   (core/when (core/and (core/vector? f) (= 'fn (core/first f)) (core/vector? (core/second f)))
+                      (core/first (core/second f)))]
+       (core/boolean
+         (core/and (core/symbol? p) (= p (core/nth f 2 nil))
+                   (core/some #{p} (core/take-nth 2 (core/second tag))))))))
 
 (core/defmacro and
   "Evaluates exprs one at a time, from left to right. If a form
@@ -1067,6 +1076,44 @@
        `(if ~x (and ~@next) false)
        `(let [and# ~x]
           (if and# (and ~@next) and#))))))
+
+(core/defmacro cond->
+  "Takes an expression and a set of test/form pairs. Threads expr (via ->)
+  through each form for which the corresponding test
+  expression is true. Note that, unlike cond branching, cond-> threading does
+  not short circuit after the first true test expression."
+  [expr & clauses]
+  (core/assert (even? (count clauses)))
+  (core/let [g (gensym)
+             ;; for :ts-check, a test calling a type guard of expr, a local (not a
+             ;; deftype's mutable field, which a step may set!), binds the threaded
+             ;; value again in its step, which cljs.compiler/bound-ts-type types as
+             ;; the guard has narrowed expr (:cljf.esm/ts-guarded): while the steps
+             ;; before it return their argument's type (ts-preserving-step?), as
+             ;; the guard tests expr, not what another type's step made of it
+             guards? #?(:clj (core/and (core/simple-symbol? expr)
+                                       (core/let [l (core/get (:locals &env) expr)]
+                                         (core/and l (core/not (core/or (:mutable l) (:unsynchronized-mutable l)
+                                                                        (:volatile-mutable l))))))
+                        :cljs false)
+             steps (core/loop [[[test step] & more :as cs] (partition 2 clauses) same? guards? out []]
+                     (if (core/empty? cs)
+                       out
+                       (recur more
+                              (core/and same? #?(:clj (ts-preserving-step? &env step) :cljs false))
+                              (conj out
+                                    (if (core/and same? (core/seq? test) (= expr (second test))
+                                                  #?(:clj (ts-guard-call? &env test) :cljs false))
+                                      `(if ~test
+                                         (let [~(core/with-meta g {:cljf.esm/ts-guarded expr}) ~g]
+                                           (-> ~g ~step))
+                                         ~g)
+                                      `(if ~test (-> ~g ~step) ~g))))))]
+    `(let [~g ~expr
+           ~@(interleave (repeat g) (butlast steps))]
+       ~(if (empty? steps)
+          g
+          (last steps)))))
 
 (core/defmacro or
   "Evaluates exprs one at a time, from left to right. If a form
