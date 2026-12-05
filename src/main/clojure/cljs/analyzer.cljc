@@ -2106,45 +2106,91 @@ x                          (not (contains? ret :info)))
                   (and (nil? b) (symbol? c)) c))
         nil))))
 
+(defn- ts-read-op
+  "The function or macro symbol f names, unless it's one of params (as
+  cljs.core's get-in, -> and = are macros, their vars'), else nil."
+  [env params f]
+  (when (and (symbol? f) (not (some #{f} params)))
+    (if-let [m (get-expander f env)]
+      #?(:clj (let [^clojure.lang.Var m m] (symbol (str (.-ns m)) (str (.-sym m))))
+         :cljs nil)
+      (:name (try (resolve-var env f nil) (catch #?(:clj Exception :cljs :default) _ nil))))))
+
+(defn- ts-read
+  "For ts-reads, [p path] of form when it only reads a key path of symbol p
+  (of params), (get-in p [:k ...]), (get p :k), (:k p) or (-> p :k ...), else
+  nil. get, get-in and -> are cljs.core's, not a param's, a namespace's own
+  or another's of the name."
+  [env params form]
+  (when (seq? form)
+    (let [[f p & more] form
+          op   (ts-read-op env params f)
+          path (cond
+                 (keyword? f) (when (nil? more) [f])
+                 (= 'cljs.core/get op) (when (and (== 1 (count more)) (keyword? (first more))) [(first more)])
+                 (= 'cljs.core/get-in op) (when (== 1 (count more)) (first more))
+                 (= 'cljs.core/-> op) (vec more))]
+      (when (and (symbol? p) (some #{p} params) (vector? path) (seq path) (every? keyword? path))
+        [p path]))))
+
+(defn- ts-by-union-path
+  "The key path of cljf.ext/defunion-by union [ns name], else nil."
+  [ns n]
+  (get-in @env/*compiler* [::namespaces ns :cljf.esm/ts-by-unions n :by]))
+
 (defn- ts-reads
   "For :ts-check, of a fn of one fixed arity (its analyzed :methods) whose
-  body only reads a key path of a param, (get-in p [:k ...]), (get p :k),
-  (:k p) or (-> p :k ...), [i path] of the param at index i and the path's
-  keywords, when the param's tag is a cljf.ext/defunion-by's of the path
-  (or one of it or nil, ts-union-tag),
+  body only reads a key path of a param (ts-read), [i path] of the param at
+  index i and the path's keywords, when the param's tag is a
+  cljf.ext/defunion-by's of the path (or one of it or nil, ts-union-tag),
   else nil: the dispatch fn of a multimethod whose methods' params
-  cljs.core/defmethod types by their dispatch value. get, get-in and -> are
-  cljs.core's, not a param's, a namespace's own or another's of the name.
-  As it depends on the union's path, a change of it changes the fn's
-  namespace's API (cljf.esm), which its multimethods' namespaces type theirs
-  by."
+  cljs.core/defmethod types by their dispatch value. Of one whose body is
+  (if (= k read) other-read read), reading the path of the union's variant
+  of keyword k (a keyword or a var defined as one) when that's a
+  defunion-by too, as an item's type or its file's, [i path {:key k :ns ns
+  :union V}] of that variant V. As it depends on the unions' paths, a change
+  of them changes the fn's namespace's API (cljf.esm), which its
+  multimethods' namespaces type theirs by."
   [env methods]
   (when (== 1 (count methods))
     (let [[params & body] (:form (first methods))
-          read (when (and (vector? params) (not-any? '#{&} params) (== 1 (count body)) (seq? (first body)))
-                 (first body))
-          [f p & more] read
-          ;; the function or macro symbol f names, as cljs.core's get-in and
-          ;; -> are macros
-          op   (when (and (symbol? f) (not (some #{f} params)))
-                 (if-let [m (get-expander f env)]
-                   #?(:clj (let [^clojure.lang.Var m m] (symbol (str (.-ns m)) (str (.-sym m))))
-                      :cljs nil)
-                   (:name (try (resolve-var env f nil) (catch #?(:clj Exception :cljs :default) _ nil)))))
-          path (when read
-                 (cond
-                   (keyword? f) (when (nil? more) [f])
-                   (= 'cljs.core/get op) (when (and (== 1 (count more)) (keyword? (first more))) [(first more)])
-                   (= 'cljs.core/get-in op) (when (== 1 (count more)) (first more))
-                   (= 'cljs.core/-> op) (vec more)))
-          i    (when (symbol? p) (first (keep-indexed #(when (= p %2) %1) params)))
+          form   (when (and (vector? params) (not-any? '#{&} params) (== 1 (count body)))
+                   (first body))
+          direct (ts-read env params form)
+          ;; (if (= k read) other read), either way round
+          nested (when (and (not direct) (seq? form) (= 'if (first form)) (== 4 (count form)))
+                   (let [[_ test then else] form
+                         [eq a b] (when (seq? test) test)
+                         [k r]    (if (ts-read env params b) [a b] [b a])
+                         k        (if (symbol? k)
+                                    (when-not (some #{k} params)
+                                      (:cljf.esm/ts-keyword (try (resolve-var env k nil)
+                                                                 (catch #?(:clj Exception :cljs :default) _ nil))))
+                                    k)
+                         read     (ts-read env params r)
+                         other    (ts-read env params then)]
+                     (when (and (seq? test) (== 3 (count test)) (= 'cljs.core/= (ts-read-op env params eq))
+                                (keyword? k) read (= read (ts-read env params else))
+                                other (= (first read) (first other)))
+                       {:read read :key k :path (second other)})))
+          [p path] (or direct (:read nested))
+          i    (when p (first (keep-indexed #(when (= p %2) %1) params)))
           ;; the union the param's ^[U] or ^[? U] names
           u    (when i (ts-union-tag (:param-tags (meta (nth params i)))))
           uns  (when (symbol? u)
-                 (if-let [a (namespace u)] (resolve-ns-alias env a nil) (-> env :ns :name)))]
-      (when (and uns (vector? path) (seq path) (every? keyword? path)
-                 (= path (get-in @env/*compiler* [::namespaces uns :cljf.esm/ts-by-unions (symbol (name u)) :by])))
-        [i path]))))
+                 (if-let [a (namespace u)] (resolve-ns-alias env a nil) (-> env :ns :name)))
+          un   (when uns (symbol (name u)))]
+      (when (and uns (= path (ts-by-union-path uns un)))
+        (if-not nested
+          [i path]
+          ;; the union's variant of the keyword, a defunion-by of the other path
+          (let [key (subs (str (:key nested)) 1)
+                [vns vn] (some (fn [[_ {:cljf.esm/keys [ts-union-members]}]]
+                                 (some #(when (and (map? %) (= key (:key %))) (:alias %))
+                                       (get ts-union-members [uns un])))
+                               (::namespaces @env/*compiler*))]
+            (when (and vns (= (:path nested) (ts-by-union-path vns vn)))
+              [i path {:key (:key nested) :ns vns :union vn}])))))))
 
 (defmethod parse 'def
   [op env form _ _]

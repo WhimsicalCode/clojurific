@@ -3050,7 +3050,9 @@
      "For :ts-check, of multimethod dispatch fn dispatch-fn, {:arg i :ns ns
      :union U} when it returns the keyword a cljf.ext/defunion-by union U
      (named in namespace ns) tells its maps apart by, of the multimethod's
-     i'th argument: a var whose body only reads the union's path of its
+     i'th argument (and :nested, the variant of a keyword that's a
+     defunion-by of its own path, which it reads for that keyword,
+     cljs.analyzer/ts-reads): a var whose body only reads the union's path of its
      param tagged ^[U] or ^[? U] (cljs.analyzer/ts-reads), or a fn whose body is a
      call of one with a param of its own there. nil for any other."
      [env dispatch-fn]
@@ -3058,7 +3060,7 @@
                 reader (core/fn [sym]
                          (core/when (core/and (core/symbol? sym) (core/not (core/contains? (:locals env) sym)))
                            (core/let [info   (try (ana/resolve-var env sym nil) (catch Exception _ nil))
-                                      [i path] (:cljf.esm/ts-reads info)
+                                      [i path nested] (:cljf.esm/ts-reads info)
                                       tag    (core/when i (core/some-> (:cljf.esm/ts-params info) core/vals core/first (core/get i)))
                                       u      (ana/ts-union-tag tag)
                                       uns    (core/when u
@@ -3066,7 +3068,8 @@
                                                  (ana/resolve-ns-alias {:ns (core/get nss (:ns info))} a nil)
                                                  (:ns info)))]
                              (core/when (core/and uns (core/= path (core/get-in nss [uns :cljf.esm/ts-by-unions (core/symbol (core/name u)) :by])))
-                               {:arg i :ns (:ns info) :union u}))))]
+                               (core/cond-> {:arg i :ns (:ns info) :union u}
+                                 nested (core/assoc :nested nested :path path))))))]
        (core/cond
          (core/symbol? dispatch-fn) (reader dispatch-fn)
 
@@ -3098,12 +3101,22 @@
                     dispatch-val (if (core/and (core/symbol? dispatch-val) (core/not (core/contains? (:locals env) dispatch-val)))
                                    (:cljf.esm/ts-keyword (try (ana/resolve-var env dispatch-val nil) (catch Exception _ nil)))
                                    dispatch-val)
-                    {:keys [arg ns union default]}
+                    {:keys [arg ns union default nested path]}
                     (core/when (:name info)
                       (core/get-in @env/*compiler* [::ana/namespaces (:ns info) :cljf.esm/ts-dispatch-variants
                                                     (core/symbol (core/name (:name info)))]))
                     t    (core/when (core/and union (core/keyword? dispatch-val) (core/not= default dispatch-val))
-                           (@#'comp/ts-var-type env {:ns ns} [union dispatch-val]))
+                           (core/let [t (@#'comp/ts-var-type env {:ns ns} [union dispatch-val])]
+                             (core/if-let [{vns :ns v :union} nested]
+                               ;; the union's variant of a keyword at its path, else
+                               ;; the nested union's
+                               (core/let [k    (core/str "CljfKeyword<" (core/pr-str (core/subs (core/str dispatch-val) 1)) ">")
+                                          u    (@#'comp/ts-var-type env {:ns ns} [union])
+                                          path (core/str "[" (core/apply core/str (core/interpose ", " (core/map #(core/pr-str (core/subs (core/str %) 1)) path))) "]")
+                                          vt   (@#'comp/ts-var-type env {:ns vns} [v dispatch-val])]
+                                 (core/when (core/and t u vt)
+                                   (core/str "(" k " extends CljfAtPath<" u ", " path "> ? " t " : " vt ")")))
+                               t)))
                     tag  (core/fn [params]
                            (core/let [p (core/when (core/< arg (core/count (core/take-while #(core/not= '& %) params)))
                                           (core/nth params arg))]

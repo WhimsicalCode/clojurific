@@ -2410,7 +2410,11 @@
                         "(def fb :a) (defmulti m6 kind :default fb)\n"
                         ;; of a param that may be nil
                         "(defn kn ^[? Kind] [^[? Obj] o] (get-in o [:data :kind])) (defmulti m7 kn)\n"
-                        "(defn kn2 ^[? Kind] [^[or nil Obj] o] (-> o :data :kind)) (defmulti m8 kn2)\n")
+                        "(defn kn2 ^[? Kind] [^[or nil Obj] o] (-> o :data :kind)) (defmulti m8 kn2)\n"
+                        ;; Outer's :t, or its Obj variant's kind
+                        "(defalias P {:t :p :n number & any}) (extend-union Outer P) (def ko :o)\n"
+                        "(defn ok ^[keyword] [^[? Outer] x] (if (= :o (:t x)) (get-in x [:data :kind]) (:t x))) (defmulti mn ok)\n"
+                        "(defn ok2 ^[keyword] [^[Outer] x] (if (= (get x :t) ko) (-> x :data :kind) (get x :t))) (defmulti mn2 ok2)\n")
           ;; a get of its own
           lib2     (str "(ns test.bm-lib2 (:refer-clojure :exclude [get]) (:require [test.bm-lib :as lib]))\n"
                         "(defn get [_ _] :o) (defn t ^[keyword] [^[lib/Outer] x] (get x :t)) (defmulti m t)\n")
@@ -2436,7 +2440,12 @@
                       "(defmethod lib/m6 :b [o] (num (:name (:data o))))"
                       "(defmethod lib/m7 :b [o] (num (:name (:data o))))"
                       "(defmethod lib/m7 nil [o] (num (:name (:data o))))"
-                      "(defmethod lib/m8 :b [o] (num (:name (:data o))))"])
+                      "(defmethod lib/m8 :b [o] (num (:name (:data o))))"
+                      "(defmethod lib/mn :b [x] (only-b x)) (defmethod lib/mn :p [x] (num (:n x)))"
+                      "(defmethod lib/mn :a [x] (only-b x))"
+                      "(defmethod lib/mn :p [x] (only-b x))"
+                      "(defmethod lib/mn2 :b [x] (only-b x)) (defmethod lib/mn2 :p [x] (num (:n x)))"
+                      "(defmethod lib/mn2 :a [x] (only-b x))"])
           warnings (atom [])]
       (binding [esm/*generated-sources* (into {} [(write-source! src 'test.bm uses (System/currentTimeMillis))
                                                   (write-source! src 'test.bm-lib lib (System/currentTimeMillis))
@@ -2452,9 +2461,12 @@
                 fn calling one with that param: of a keyword or a var of one, not of the default, nor of a param with
                 its own tag, nor of a dispatch fn that reads the path of an untagged param, with a get of its own or a
                 get with a default value. A defunion-by is another's variant of its fallback's keyword at the other's
-                path, as all of its variants"
+                path, as all of its variants. A dispatch fn reading the union's path, or for one of its keywords whose
+                variant is a defunion-by the variant's path, types a method of a keyword at the union's path as the
+                union's variant, else as the nested union's"
         (is (= [[4 "TS1360"] [5 "TS1360"] [6 "TS1360"] [10 "TS1360"] [11 "TS1360"] [12 "TS1360"] [14 "TS1360"]
-                [16 "TS1360"] [19 "TS1360"] [20 "TS1360"] [22 "TS1360"]]
+                [16 "TS1360"] [19 "TS1360"] [20 "TS1360"] [22 "TS1360"]
+                [24 "TS1360"] [25 "TS1360"] [27 "TS1360"]]
                (mapv (fn [[line message]] [line (re-find #"TS\d+" message)]) (sort @warnings)))
             (pr-str @warnings))))))
 

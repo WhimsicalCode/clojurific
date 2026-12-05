@@ -80,6 +80,8 @@ declare global {
   // any keyword when the build loads no namespace extending it: its keywords
   // are in those it doesn't load
   type CljfUnion<I> = [keyof I] extends [never] ? Keyword<string> : I[keyof I];
+  // the type at key path P (fqns) of map type M (of each of a union's maps)
+  type CljfAtPath<M, P extends string[]> = AtPath<M, P>;
   // a cljf.ext/defunion-by union: the map types of interface I, the
   // variants keyed by the fqn of their keyword at key path P, and fallback B
   // (never for none) of the keywords at P no variant has. Of keyword K, the
