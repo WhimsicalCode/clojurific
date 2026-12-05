@@ -2592,7 +2592,7 @@
                       "(defn needs-extra [^[and lib/A {:extra string & any}] x] x)"
                       "(defn f16 [^[and lib/Obj {:extra string & any}] o] (case (lib/kind o) :a (needs-extra o) nil))"
                       "(defn f17 [^[lib/Obj] o] (when-not (lib/a? o) (case (lib/kind o) :c nil (only-b o))))"
-                      "(deftype T [^:mutable ^[lib/Obj] x] Object (f [_] (case (lib/kind x) :a (set! x nil) nil)))"
+                      "(deftype T [^:mutable ^[lib/Obj] x ^:unsynchronized-mutable ^[lib/Obj] y] Object (f [_] (case (lib/kind x) :a (set! x nil) nil)) (g [_] (case (lib/kind y) :a (set! y nil) nil)))"
                       "(defn f18 [^[lib/Obj] o] (when-not (lib/a? o) (case (lib/kind o) :c nil (only-a o))))"])
           warnings (atom [])]
       (binding [esm/*generated-sources* (into {} [(write-source! src 'test.cn uses (System/currentTimeMillis))

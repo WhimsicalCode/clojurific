@@ -3159,7 +3159,8 @@
          (core/let [locals (:locals env)
                     ;; not a deftype's mutable field, which a branch may set!
                     local? #(core/and (core/simple-symbol? %) (core/contains? locals %)
-                                      (core/not (:mutable (core/get locals %))))
+                                      (core/let [l (core/get locals %)]
+                                        (core/not (core/or (:mutable l) (:unsynchronized-mutable l) (:volatile-mutable l)))))
                     [f & args] e
                     ;; x's tag where it's used, else where it's bound
                     tag-of #(core/or (:param-tags (core/meta %))
