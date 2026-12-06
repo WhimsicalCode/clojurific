@@ -2722,6 +2722,16 @@
           alias  "(defalias Mode [or :x])\n"
           b-src  "(ns w.b (:require [w.a :as a]))\n(defn g [^[a/Mode] m] [m (.setAttribute (.createElement js/document \"a\") \"role\" :b)])\n"
           events (atom [])
+          ;; f with source, last modified at ms, appearing in one move: written in
+          ;; place and then dated, a watcher event in between would compile it twice
+          ;; and the second compile's ts-check event would reach the next step
+          write! (fn [^File f source ms]
+                   (let [tmp (io/file dir (str (.getName f) ".tmp"))]
+                     (spit tmp source)
+                     (.setLastModified tmp ms)
+                     (Files/move (.toPath tmp) (.toPath f)
+                       (into-array java.nio.file.CopyOption [java.nio.file.StandardCopyOption/REPLACE_EXISTING
+                                                             java.nio.file.StandardCopyOption/ATOMIC_MOVE]))))
           wait   (fn [pred]
                    (loop [n 0]
                      (or (some #(when (pred %) %) @events)
@@ -2750,8 +2760,7 @@
                 (is (empty? (:outstanding (wait #(= "compiled" (:type %))))))))
             (testing "a recompile checks the namespaces it wrote, the others' problems stay, apart from its own"
               (reset! events [])
-              (spit a (str "(ns w.a (:require [cljf.ext :refer [defalias]]))\n(defn f [] (.querySelector js/document \"a\"))\n" alias))
-              (.setLastModified a now)
+              (write! a (str "(ns w.a (:require [cljf.ext :refer [defalias]]))\n(defn f [] (.querySelector js/document \"a\"))\n" alias) now)
               (let [checked (wait #(= "ts-check" (:type %)))]
                 (is (= 1 (:checked checked)))
                 (is (not (:full checked)))
@@ -2760,14 +2769,12 @@
                 (is (empty? (:outstanding (wait #(= "compiled" (:type %))))))))
             (testing "the problems of a namespace that left the build go"
               (reset! events [])
-              (spit a (str "(ns w.a (:require [cljf.ext :refer [defalias]]))\n(defn f [] (.querySelectr js/document \"a\"))\n" alias))
-              (.setLastModified a (+ now 2000))
+              (write! a (str "(ns w.a (:require [cljf.ext :refer [defalias]]))\n(defn f [] (.querySelectr js/document \"a\"))\n" alias) (+ now 2000))
               (is (= [[2 "TS2345"] [2 "TS2551"]] (lines (wait #(= "ts-check" (:type %))))))
               (testing "checking a namespace alone doesn't report the errors of another's its alias types import"
                 (reset! events [])
                 (let [b (io/file src "b.cljs")]
-                  (spit b (str b-src ";\n"))
-                  (.setLastModified b (+ now 3000)))
+                  (write! b (str b-src ";\n") (+ now 3000)))
                 (let [checked (wait #(= "ts-check" (:type %)))]
                   (is (= 1 (:checked checked)))
                   (is (= [[2 "TS2345"] [2 "TS2551"]] (lines checked)))
@@ -2778,23 +2785,19 @@
                                   "(defn f [] (.querySelector js/document \"a\"))\n" alias "(defunion U)\n" %)
                       b     (io/file src "b.cljs")]
                   (reset! events [])
-                  (spit a (a-src "(extend-union U :u)\n"))
-                  (.setLastModified a (+ now 3500))
+                  (write! a (a-src "(extend-union U :u)\n") (+ now 3500))
                   (is (= [[2 "TS2345"]] (lines (wait #(= "ts-check" (:type %))))))
                   (reset! events [])
-                  (spit b (str b-src "(defn h [^[a/U] u] u)\n(h :u)\n"))
-                  (.setLastModified b (+ now 3600))
+                  (write! b (str b-src "(defn h [^[a/U] u] u)\n(h :u)\n") (+ now 3600))
                   (is (= [[2 "TS2345"]] (lines (wait #(= "ts-check" (:type %))))))
                   (reset! events [])
-                  (spit a (a-src "(extend-union U :v)\n"))
-                  (.setLastModified a (+ now 3700))
+                  (write! a (a-src "(extend-union U :v)\n") (+ now 3700))
                   (let [checked (wait #(= "ts-check" (:type %)))]
                     (is (= 2 (:checked checked)))
                     (is (= [[2 "TS2345"] [4 "TS1360"]] (lines checked))))))
               (reset! events [])
               (let [b (io/file src "b.cljs")]
-                (spit b "(ns w.b)\n(defn g [] (.setAttribute (.createElement js/document \"a\") \"role\" \"b\"))\n")
-                (.setLastModified b (+ now 4000)))
+                (write! b "(ns w.b)\n(defn g [] (.setAttribute (.createElement js/document \"a\") \"role\" \"b\"))\n" (+ now 4000)))
               (is (= [] (lines (wait #(= "ts-check" (:type %)))))))
             (finally
               (future-cancel watch))))))))
