@@ -796,11 +796,17 @@
   a .d.ts type can't be named, and a tag's operators, keyword, uuid and
   collections."
   '#{any unknown never void undefined null object string number boolean bigint symbol keyword uuid vector seq set
-     or and fn ts ? opt js for if-nil tuple
+     or and fn ts ? opt js for if-nil tuple map ret
      break case catch class const continue debugger default delete do else enum
      export extends false finally function if implements import in instanceof
      interface let new package private protected public return static super switch
      this throw true try typeof var while with yield})
+
+
+(def ^:dynamic *ts-ret-vars*
+  "For :ts-check, the vars whose result types ts-type is resolving for [ret f]
+  tags, of which a [ret f] in f's own result type is any."
+  #{})
 
 (defn- ts-type-param-name?
   "Whether sym can name a [for ...] tag's type param."
@@ -812,6 +818,8 @@
      "The type params of the [for ...] tags ts-type is in: their names are
      theirs, not a global's or a cljf.ext/defalias's."
      #{}))
+
+(declare ts-call-type)
 
 #?(:clj
    (defn- ts-type
@@ -907,7 +915,7 @@
                      (= 'keyword x) "CljfKeyword<string>"
                      (= 'uuid x) "CljfUUID"
                      ('#{vector seq set} x) "CljfColl<any>"
-                     (symbol? x) (if ('#{or and fn ts ? opt js for if-nil tuple is} x) (bad x) (tname x))
+                     (symbol? x) (if ('#{or and fn ts ? opt js for if-nil tuple is map ret} x) (bad x) (tname x))
                      ;; a ClojureScript map's, open (& any: other keys may be
                      ;; looked up) or not
                      (map? x) (case (get x '& ::closed)
@@ -975,6 +983,35 @@
                          tuple (if args (str "CljfTuple<[" (string/join ", " (map ty args)) "]>") (bad x))
                          ;; a collection of its elements' type
                          (vector seq set) (if (= 1 (count args)) (str "CljfColl<" (ty (first args)) ">") (bad x))
+                         ;; a map of keys K (not keywords' literal types) to values V
+                         map (if (= 2 (count args)) (str "CljfMapOf<" (ty (first args)) ", " (ty (second args)) ">") (bad x))
+                         ;; a function's result, TypeScript's ReturnType<typeof f>:
+                         ;; the type of a call of its arity, any when it has no
+                         ;; return tag nor an inferred result (a third element
+                         ;; is its return tags the analysis recorded, see
+                         ;; cljs.analyzer/ts-ret-tags)
+                         ret (if (and (<= 1 (count args) 2) (symbol? (first args)))
+                               (let [info (ana/resolve-var (dissoc env :locals) (first args))
+                                     rets (:cljf.esm/ts-returns info)
+                                     n    (some #(if (= :variadic %) (:max-fixed-arity info 0) %) (sort-by str (keys rets)))]
+                                 (when-not (:fn-var info) (bad x))
+                                 ;; any of a [ret f] in f's own result type
+                                 (if-let [t (when (and n (= 1 (count (distinct (vals rets))))
+                                                       (not (contains? *ts-ret-vars* (:name info))))
+                                              (binding [*ts-ret-vars* (conj *ts-ret-vars* (:name info))]
+                                                (ts-call-type env info (repeat n nil))))]
+                                   (str "(" t ")")
+                                   "any"))
+                               (bad x))
+                         ;; a lookup's result, of a body's inferred one
+                         ;; (cljs.analyzer/ts-body-tag): of keyword fqn k in
+                         ;; map type m, or of another key
+                         cljf.esm/get (case (count args)
+                                        2 (str "CljfGet<" (ty (first args)) ", " (pr-str (second args)) ">")
+                                        1 (str "CljfGetVal<" (ty (first args)) ">")
+                                        (bad x))
+                         ;; a type without nil
+                         cljf.esm/nn (if (= 1 (count args)) (str "NonNullable<" (ty (first args)) ">") (bad x))
                          (cond
                            (nil? args) (ty h)
                            (symbol? h) (str (tname h) "<" (string/join ", " (map ty args)) ">")
@@ -3439,6 +3476,7 @@
                          (swap! env/*compiler* update-in [::ana/namespaces (:name ast)]
                            dissoc :cljf.esm/ts-aliases :cljf.esm/ts-alias-lines
                            :cljf.esm/ts-unions :cljf.esm/ts-by-unions :cljf.esm/ts-union-members
+                           :cljf.esm/ts-maps :cljf.esm/ts-map-members
                            :cljf.esm/ts-dispatch :cljf.esm/ts-dispatch-variants)
                          (emit ast)
                          (recur (rest forms) ns-name (into deps (:deps ast))))

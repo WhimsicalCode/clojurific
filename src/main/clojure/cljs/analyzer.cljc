@@ -2069,6 +2069,45 @@ x                          (not (contains? ret :info)))
             (when (some some? tags)
               {:cljf.esm/ts-params {(count params) tags}})))))))
 
+(defn ts-ret-tags
+  "For :ts-check, type tag tag with f's return tags (:cljf.esm/ts-returns)
+  added to each [ret f] of it, as [ret f {:var ns/f :returns {1 [string]}}],
+  for the analysis to record: a change to f's result type changes the api
+  of each namespace whose tags name it, so their dependents recompile, and
+  the digest of the aliases naming it. The compiler resolves [ret f] by f's
+  var. A [ret] of var self, the one the tag is of, or of a var whose
+  returns are being added, gets none, so that a recursive one doesn't grow
+  the returns at each compile. tag itself without :ts-check."
+  ([env tag] (ts-ret-tags env tag nil))
+  ([env tag self]
+   (if-not (and (coll? tag) (:ts-check (:options @env/*compiler*)))
+     tag
+     (let [ret?  #(and (vector? %) (= 'ret (first %)) (symbol? (second %)))
+           ;; returns' own [ret]s, without those of the vars in seen
+           strip (fn strip [seen x]
+                   (cond
+                     (and (ret? x) (= 3 (count x)))
+                     (let [{v :var :as m} (nth x 2)]
+                       (if (contains? seen v)
+                         (subvec x 0 2)
+                         (assoc x 2 (update m :returns #(strip (conj seen v) %)))))
+                     (map? x) (into {} (map (fn [[k v]] [k (strip seen v)])) x)
+                     (vector? x) (mapv #(strip seen %) x)
+                     :else x))
+           walk  (fn walk [x]
+                   (cond
+                     (and (ret? x) (= 2 (count x)))
+                     (let [info (resolve-var (dissoc env :locals) (second x))
+                           v    (:name info)]
+                       (if (= self v)
+                         x
+                         (conj x {:var v :returns (strip (into #{v} (remove nil?) [self])
+                                                    (:cljf.esm/ts-returns info))})))
+                     (map? x) (into {} (map (fn [[k v]] [k (walk v)])) x)
+                     (vector? x) (mapv walk x)
+                     :else x))]
+       (walk tag)))))
+
 (defn ts-rest-tag
   "The element type of a params vector's rest param's ^[seq T] tag, T, as a
   tag ([T]), which each of a call's rest arguments is checked against, nil
@@ -2122,7 +2161,9 @@ x                          (not (contains? ret :info)))
   body ast's, when the forms it returns from are typed: tagged locals,
   untagged let locals of typed inits, calls of vars with a return tag for
   the arity (resolved in the var's namespace, [cljf.esm/in ns T]),
-  keywords, strings, numbers and booleans,
+  keywords, strings, numbers and booleans, lookups in typed values (a
+  keyword's call, get, so get-in's and destructuring's) of their keys'
+  types ([cljf.esm/get T fqn], a non-keyword key's [cljf.esm/get T]),
   through let, do and if (a union of the branches', nil's for a nil
   branch, not nil of a local the test is, as (or x y) and if-let return).
   throw and recur return none. nil when any of them isn't typed, which
@@ -2139,6 +2180,10 @@ x                          (not (contains? ret :info)))
         lbind (fn [ast] (when-let [b (get-in ast [:env :locals (:name ast)])]
                           [(:name b) (shadow-chain-length b) (:line b) (:column b)]))
         bound? (fn [truthy b] (boolean (and b (some #(= % b) truthy))))
+        ;; a lookup of key fqn (nil: not a keyword's) in m's value
+        lookup (fn [elem m fqn truthy]
+                 (when-let [e (elem m truthy)]
+                   (when-not (= never e) [::get e fqn])))
         elem  (fn elem [ast truthy]
                 (case (:op ast)
                   (:do :let :loop) (elem (if (= :do (:op ast)) (:ret ast) (:body ast)) truthy)
@@ -2159,13 +2204,31 @@ x                          (not (contains? ret :info)))
                                    (some #(= 'js (:tag %)) [m b]) nil
                                    (or (:param-tags m) (:param-tags b))
                                    (let [tag (or (:param-tags m) (:param-tags b))]
-                                     (when (tag-ok? tag) [::tag tag]))
+                                     (when (tag-ok? tag) [::tag (ts-ret-tags (:env ast) tag var-name)]))
                                    ;; an untagged let local's, its init's
                                    (and (= :let (:local ast)) (:init ast))
                                    (elem (:init ast) truthy))]
                            (if (and e (bound? truthy (lbind ast))) [::some e] e))
-                  :invoke (let [f (:fn ast) info (:info f) n (count (:args ast))
-                                same-ns? (= (:ns info) (-> ast :env :ns :name))]
+                  :invoke (let [f (:fn ast) info (:info f) args (:args ast) n (count args)
+                                same-ns? (= (:ns info) (-> ast :env :ns :name))
+                                kw  (fn [k] (cond
+                                              (and (= :const (:op k)) (keyword? (:val k))) (:val k)
+                                              (= :var (:op k)) (let [v (:cljf.esm/ts-keyword (:info k))]
+                                                                 (when (keyword? v) v))))]
+                            (cond
+                              ;; (:k m)
+                              (and (= :const (:op f)) (keyword? (:val f)) (= 1 n))
+                              (lookup elem (first args) (subs (str (:val f)) 1) truthy)
+
+                              ;; (get m k), as get-in and destructuring read
+                              (and (= :var (:op f)) (= 'cljs.core/get (:name info)) (= 2 n))
+                              (lookup elem (first args) (some-> (kw (second args)) str (subs 1)) truthy)
+
+                              ;; a destructured map, the map
+                              (and (= :var (:op f)) (= 'cljs.core/--destructure-map (:name info)) (= 1 n))
+                              (elem (first args) truthy)
+
+                              :else
                             (when (and (= :var (:op f))
                                        (not= var-name (:name info))
                                        (not (and same-ns? def-line (:line info) (>= (:line info) def-line))))
@@ -2179,7 +2242,7 @@ x                          (not (contains? ret :info)))
                                   ('#{for if-nil} (first tag)) nil
                                   (= 'cljf.esm/in (first tag)) [::tag tag]
                                   same-ns? [::tag tag]
-                                  :else [::tag ['cljf.esm/in (:ns info) tag]]))))
+                                  :else [::tag ['cljf.esm/in (:ns info) tag]])))))
                   nil))
         ;; a type form without nil: a [? T]'s T, an or's other members
         some-type (fn some-type [t]
@@ -2193,6 +2256,8 @@ x                          (not (contains? ret :info)))
                       (and (vector? t) (= 'or (first t)))
                       (let [ts (remove nil? (map some-type (rest t)))]
                         (case (count ts) 0 nil 1 (first ts) (into '[or] ts)))
+                      ;; a lookup's or a function's result, which may be nil
+                      (and (vector? t) ('#{cljf.esm/get ret} (first t))) ['cljf.esm/nn t]
                       :else t))
         ;; the type form of an element: a tag's type (its one name or keyword
         ;; unwrapped), or a union's
@@ -2202,6 +2267,11 @@ x                          (not (contains? ret :info)))
                   (= ::nil e) [nil]
                   (and (vector? e) (= ::or (first e))) (into (types (second e)) (types (nth e 2)))
                   (and (vector? e) (= ::some (first e))) (into [] (comp (map some-type) (remove nil?)) (types (second e)))
+                  ;; a lookup in each of the types (nil's is nil)
+                  (and (vector? e) (= ::get (first e)))
+                  (let [k (nth e 2)]
+                    (mapv (fn [t] (when (some? t) (if k ['cljf.esm/get t k] ['cljf.esm/get t])))
+                          (types (second e))))
                   (and (vector? e) (= ::tag (first e))) [(let [tag (second e)]
                                                           (if (and (= 1 (count tag)) (not (vector? (first tag))))
                                                             (first tag)
@@ -2544,7 +2614,7 @@ x                          (not (contains? ret :info)))
                                            returns (into {}
                                                      (map (fn [m]
                                                             [(if (:variadic? m) :variadic (:fixed-arity m))
-                                                             (or (-> m :form first meta :param-tags)
+                                                             (or (when-let [t (-> m :form first meta :param-tags)] (ts-ret-tags env t var-name))
                                                                  ;; not an async arity's, whose calls are
                                                                  ;; promises of its body's value
                                                                  (when (and infer? (not (-> m :body :env :async)))
@@ -2564,7 +2634,7 @@ x                          (not (contains? ret :info)))
                                 (or (let [params (into {}
                                                    (mapcat (fn [m]
                                                              (let [sig  (-> m :form first)
-                                                                   tags (mapv #(:param-tags (meta %))
+                                                                   tags (mapv #(when-let [t (:param-tags (meta %))] (ts-ret-tags env t var-name))
                                                                           (take-while #(not= '& %) sig))
                                                                    rest (when (:variadic? m) (ts-rest-tag sig))]
                                                                (cond-> [[(if (:variadic? m) :variadic (:fixed-arity m))

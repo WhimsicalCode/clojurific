@@ -65,6 +65,16 @@ declare global {
   type CljfMap<T> = CljsMap<T> & { __cljsClosed?: true; __cljsTag?: true };
   // an open one's (& any), whose other keys may be looked up, typed any
   type CljfOpenMap<T> = CljsMap<T> & { __cljsTag?: true };
+  // a [map K V] tag's: a map of keys K (not keywords' literal types: UUIDs,
+  // numbers, strings) to values V, whose lookups are a V or nil and whose
+  // assoc checks the value and keeps the type
+  type CljfMapOf<K, V> = CljsMap<any> & { __cljsMapOf?: [K, V] };
+  // the value at keyword key F (an fqn) of map M, as a lookup's: nil when M
+  // may be nil or may leave F out (a body's inferred result,
+  // cljs.analyzer/ts-body-tag)
+  type CljfGet<M, F extends string> = Lookup<M, F>;
+  // the value at another key of map or collection M (a [map K V]'s V)
+  type CljfGetVal<M> = LookupOther<M, null>;
   // a [vector T], [seq T] or [set T] tag's: a collection of T. Any untyped
   // collection is one (its elements are any), a typed one of other
   // elements isn't
@@ -80,6 +90,10 @@ declare global {
   // any keyword when the build loads no namespace extending it: its keywords
   // are in those it doesn't load
   type CljfUnion<I> = [keyof I] extends [never] ? Keyword<string> : I[keyof I];
+  // a cljf.ext/defmap's extensions, the map types of interface I's
+  // properties, all of them (unknown, which its base intersected with is,
+  // for none)
+  type CljfMerged<I> = [keyof I] extends [never] ? unknown : AllOfTypes<I[keyof I]>;
   // the type at key path P (fqns) of map type M (of each of a union's maps)
   type CljfAtPath<M, P extends string[]> = AtPath<M, P>;
   // a cljf.ext/defunion-by union: the map types of interface I, the
@@ -94,6 +108,8 @@ declare global {
         : [B] extends [never] ? never : B & Overlay<P, K>)
       : never;
 }
+// the intersection of union U's members
+type AllOfTypes<U> = (U extends any ? (x: U) => void : never) extends (x: infer R) => void ? R : never;
 // the type at key path P (fqns) of map type M, never where it has none
 type AtPath<M, P extends string[]> = P extends [infer F extends string, ...infer R extends string[]]
   ? (M extends { __cljsMap?: infer T }
@@ -146,16 +162,23 @@ export declare class CljsMap<T = any> extends CljsColl {
   cljs$core$ILookup$_lookup$arity$2?<M, K>(this: M, _: any, k: K & CheckKey<M, K>): LookupK<M, K>;
   cljs$core$ILookup$_lookup$arity$3?<M, K, D>(this: M, _: any, k: K & CheckKey<M, K>, nf: D): LookupD<M, K, D>;
 }
+// the [key, value] types of a [map K V] tag's map, never for other maps
+type MapOfKV<M> = M extends { __cljsMapOf?: infer P } ? (unknown extends P ? never : Exclude<P, undefined>) : never;
 // the type of key F's value in M, any but in a typed map, nil in nil (a
 // nilable map's lookup may be nil); an optional key left out is Missing, nil
 // (not undefined), or nothing with a default
 type Lookup<M, F extends string, Missing = null> = M extends null | undefined ? M
-  : M extends CljsMap<infer T>
+  : [MapOfKV<M>] extends [never] ? LookupTyped<M, F, Missing>
+  : MapOfKV<M>[1] | Missing;
+type LookupTyped<M, F extends string, Missing> = M extends CljsMap<infer T>
     ? (F extends keyof T ? ({} extends Pick<T, F> ? Exclude<T[F], undefined> | Missing : T[F]) : any)
     : any;
 // of key K: a keyword's value in a typed map, else an element of a typed
 // collection (a vector's index), else any
-type LookupK<M, K, Missing = null> = K extends Keyword<infer F> ? Lookup<M, F, Missing> : ElemOrNil<M>;
+// (of a [map K V] tag's, its V or Missing for any key)
+type LookupK<M, K, Missing = null> = K extends Keyword<infer F> ? Lookup<M, F, Missing> : LookupOther<M, Missing>;
+type LookupOther<M, Missing> = M extends null | undefined ? M
+  : [MapOfKV<M>] extends [never] ? ElemOrNil<M> : MapOfKV<M>[1] | Missing;
 // with a default (:or), an optional key's value isn't undefined, nor a nil
 // map's: a key a map doesn't have is the default ([? T]'s nil value isn't)
 type LookupD<M, K, D> = Exclude<LookupK<NonNullable<M>, K, never>, undefined> | D;
@@ -166,9 +189,16 @@ type MapKeys<M> = M extends null | undefined ? never
   ? (unknown extends C ? string : keyof Exclude<T, undefined> & string)
   : string;
 // a requirement a keyword key M doesn't have fails, naming its keys
-type CheckKey<M, K> = K extends Keyword<infer F>
-  ? (string extends F ? unknown : F extends MapKeys<M> ? unknown : { "is a key of the map, whose keys are": MapKeys<M> })
-  : unknown;
+type CheckKey<M, K> = [MapOfKV<M>] extends [never]
+  ? (K extends Keyword<infer F>
+    ? (string extends F ? unknown : F extends MapKeys<M> ? unknown : { "is a key of the map, whose keys are": MapKeys<M> })
+    : unknown)
+  // a [map K V] tag's: of its keys' type, of each of a union's
+  : AllOf<M extends any
+      ? ([MapOfKV<M>] extends [never] ? never
+        : [K] extends [MapOfKV<M>[0]] ? never
+        : { "is a key of the map, whose keys' type is": MapOfKV<M>[0] })
+      : never>;
 // a tag's map type (CljfMap or CljfOpenMap, which assoc checks values for
 // and keeps), never for other maps (a literal's, whose keys assoc adds to)
 type TagOf<M> = M extends { __cljsTag?: infer G; __cljsMap?: infer T }
@@ -190,7 +220,15 @@ type AssocVal<M, F extends string> = [TagOf<M>] extends [never] ? unknown
 // type fails, naming it: of a key of a union of keywords, what any of them
 // fails
 type CheckVal<M, K, V> = IsAny<M> extends true ? unknown
-  : AllOf<K extends Keyword<infer F>
+  // a [map K V] tag's: of its values' type, whatever the key
+  : [MapOfKV<NonNullable<M>>] extends [never] ? CheckTypedVal<M, K, V>
+  // of each map of a union, which the value may go in
+  : AllOf<NonNullable<M> extends infer N ? (N extends any
+      ? ([MapOfKV<N>] extends [never] ? Failing<CheckTypedVal<N, K, V>>
+        : [V] extends [MapOfKV<N>[1]] ? never
+        : { "is a value of the map, whose values' type is": MapOfKV<N>[1] })
+      : never) : never>;
+type CheckTypedVal<M, K, V> = AllOf<K extends Keyword<infer F>
     ? (string extends F ? never
       : [V] extends [AssocVal<NonNullable<M>, F>] ? never
       : { "is the value of a key whose type is": AssocVal<NonNullable<M>, F> })
@@ -220,7 +258,9 @@ type Widen<V> = IsAny<V> extends true ? any : V extends null | undefined ? any :
   : V extends string ? string : V extends number ? number : V extends boolean ? boolean : V;
 // a tagged map's type, any other map's untyped: of an assoc of keys
 // that aren't keywords' literals (or more than :ts-check follows)
-type Loosen<M> = M extends null | undefined ? CljsMap<any> : M extends CljsMap<any> ? ([TagOf<M>] extends [never] ? CljsMap<any> : M) : Coll;
+type Loosen<M> = M extends null | undefined ? CljsMap<any>
+  : [MapOfKV<M>] extends [never] ? (M extends CljsMap<any> ? ([TagOf<M>] extends [never] ? CljsMap<any> : M) : Coll)
+  : M;
 // (assoc m k v): nil's a literal's of the key, a nilable map's the map's
 // or that
 type Assoc<M, K, V> = IsAny<M> extends true ? Coll
@@ -269,13 +309,16 @@ type PathKeys<KS> = IsAny<KS> extends true ? any[]
 // the map at key K of map M, where assoc-in and update-in go on: nil of nil
 // and of a key a literal's map doesn't have (which they create a map for)
 type Inner<M, K> = [M] extends [null | undefined] ? null
-  : K extends Keyword<infer F>
-    ? (NonNullable<M> extends CljsMap<any> & { __cljsMap?: infer T }
-      ? ([TagOf<NonNullable<M>>] extends [never]
-        ? (Untyped<T> extends true ? any : F extends keyof Exclude<T, undefined> ? Exclude<T, undefined>[F] : null)
-        : LookupK<NonNullable<M>, K>)
+  // a [map K V] tag's value, whatever the key
+  : [MapOfKV<NonNullable<M>>] extends [never] ? InnerTyped<M, K>
+  : LookupK<NonNullable<M>, K>;
+type InnerTyped<M, K> = K extends Keyword<infer F>
+  ? (NonNullable<M> extends CljsMap<any> & { __cljsMap?: infer T }
+    ? ([TagOf<NonNullable<M>>] extends [never]
+      ? (Untyped<T> extends true ? any : F extends keyof Exclude<T, undefined> ? Exclude<T, undefined>[F] : null)
       : LookupK<NonNullable<M>, K>)
-    : LookupK<NonNullable<M>, K>;
+    : LookupK<NonNullable<M>, K>)
+  : LookupK<NonNullable<M>, K>;
 // map M with value V at path P (assoc-in): each map on the path assoc'ed
 type AssocIn<M, P, V> = P extends [infer K] ? Assoc<M, K, V>
   : P extends [infer K, ...infer R] ? AssocInEach<M, K, R, V>

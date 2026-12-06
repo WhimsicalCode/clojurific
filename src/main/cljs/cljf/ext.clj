@@ -103,7 +103,7 @@
                  ;; TypeScript's own types and reserved words, which a typedef
                  ;; or a .d.ts type can't be named, and a tag's operators, keyword, uuid and collections
                  (not ('#{any unknown never void undefined null object string number boolean bigint symbol keyword uuid vector seq set
-                          or and fn ts opt js if-nil tuple
+                          or and fn ts opt js if-nil tuple map ret
                           break case catch class const continue debugger default delete do else enum
                           export extends false finally for function if implements import in instanceof
                           interface let new package private protected public return static super switch
@@ -117,7 +117,8 @@
   "Defines a defalias of tag in the namespace compiled: a generic one of
   JSDoc @template params template (\"[K=never]\"), when given."
   [env form name tag & [template]]
-  (let [compiler @(requiring-resolve 'cljs.env/*compiler*)]
+  (let [compiler @(requiring-resolve 'cljs.env/*compiler*)
+        tag      (@(requiring-resolve 'cljs.analyzer/ts-ret-tags) env tag)]
     ;; for the tags after it, and the module's footer, which emits the
     ;; typedefs (cljs.compiler/emit-esm-footer)
     (swap! compiler update-in [:cljs.analyzer/namespaces @(requiring-resolve 'cljs.analyzer/*cljs-ns*)]
@@ -186,6 +187,46 @@
         update-in [:cljs.analyzer/namespaces ns :cljf.esm/ts-unions] (fnil conj #{}) name)
       (add-alias! &env &form name ['ts (str "CljfUnion<" i ">")])))
   nil)
+
+(defn- map-interface
+  "The global interface whose properties' types are the extensions of defmap
+  name of namespace ns (cljf.esm.ts-check writes them)."
+  [ns name]
+  (str "CljfMapExt$" (.replace (str (munge ns)) "." "$") "$" name))
+
+(defn- defmap* [env form name base]
+  (check-type-name 'defmap name)
+  (when-not (map? base)
+    (throw (ex-info (str "defmap " name ": a base is a map type, got " (pr-str base)) {:form form})))
+  (when (:ns env)
+    (let [ns (-> env :ns :name)]
+      (swap! @(requiring-resolve 'cljs.env/*compiler*)
+        assoc-in [:cljs.analyzer/namespaces ns :cljf.esm/ts-maps name] {})
+      (add-alias! env form name ['and base ['ts (str "CljfMerged<" (map-interface ns name) ">")]])))
+  nil)
+
+(defmacro defmap
+  "(defmap Name)
+  (defmap Name base)
+
+  Defines an open map type for :ts-check: a type tag name, as a defalias',
+  whose keys are those of base, a map type (any other keys when it's left
+  out, {& any}), and those that extend-map adds to it, in this namespace or
+  any other the build compiles, as TypeScript's interfaces are merged: one
+  namespace defines a state map's type, the namespaces requiring it add the
+  keys they keep in it, each with their types.
+
+    (defmap AppDb)
+    (extend-map uf/AppDb {::items [map uuid Item]})
+
+  Whether other keys may be looked up is base's: {& any}'s may, {}'s may
+  not.
+
+  Emits no code: with :ts-check, a JSDoc @typedef TypeScript exports from the
+  namespace's module, of the global interface the check declares the
+  extensions on. Clojure loading a .cljc file does nothing with it."
+  ([name] (defmap* &env &form name '{& any}))
+  ([name base] (defmap* &env &form name base)))
 
 (defn- alias-of
   "[ns name] of the defalias sym names in namespace ns of the compiler's
@@ -322,4 +363,43 @@
                           :else (bad (str "a member is a keyword, a var or a union, got " (pr-str m)))))]
       (swap! compiler update-in [:cljs.analyzer/namespaces ns :cljf.esm/ts-union-members target]
         (fnil into #{}) (map member members))))
+  nil)
+
+(defmacro extend-map
+  "(extend-map Map tag)
+
+  Adds keys to a defmap's map type: Map is its name, Name in its namespace
+  and alias/Name where it's required, and tag a map type of the keys this
+  namespace adds, with their values' types, as TypeScript merges an
+  interface's declarations. A namespace extending a map more than once adds
+  each's keys.
+
+    (extend-map uf/AppDb {::items [map uuid Item] ::loading? [? boolean]})
+
+  Emits no code. Without :ts-check, and in Clojure loading a .cljc file, it
+  does nothing."
+  [target tag]
+  (when (and (:ns &env) (:ts-check (:options @@(requiring-resolve 'cljs.env/*compiler*))))
+    (let [compiler   @(requiring-resolve 'cljs.env/*compiler*)
+          namespaces (:cljs.analyzer/namespaces @compiler)
+          ns         (-> &env :ns :name)
+          bad        #(throw (ex-info (str "extend-map " target ": " %) {:form &form}))
+          [tns tn :as t] (when (symbol? target)
+                           (let [tns (if-let [a (namespace target)]
+                                       ((requiring-resolve 'cljs.analyzer/resolve-ns-alias) &env a nil)
+                                       ns)
+                                 n   (symbol (name target))]
+                             (when (contains? (get-in namespaces [tns :cljf.esm/ts-maps]) n)
+                               [tns n])))
+          _          (when-not t (bad (str (pr-str target) " isn't a defmap's name")))
+          _          (when-not (map? tag) (bad (str "the keys are a map type, got " (pr-str tag))))
+          ;; whether other keys may be looked up is the defmap's base's
+          _          (when (contains? tag '&) (bad (str "the keys are a map type without &, got " (pr-str tag))))
+          ;; this namespace's keys of the map, a defalias of its own, open,
+          ;; so that the merged type's other keys are base's
+          an         (symbol (str "CljfExt$" (.replace (str (munge tns)) "." "$") "$" tn))
+          prior      (get-in namespaces [ns :cljf.esm/ts-aliases an])]
+      (add-alias! &env &form an (assoc (merge prior tag) '& 'any))
+      (swap! compiler update-in [:cljs.analyzer/namespaces ns :cljf.esm/ts-map-members t]
+        (fnil conj #{}) [ns an])))
   nil)

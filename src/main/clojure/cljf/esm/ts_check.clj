@@ -258,7 +258,7 @@
                     (apply str))))))))
 
 (defn- unions-dts
-  "Declarations of the cljf.ext/defunions and defunion-bys of the build's
+  "Declarations of the cljf.ext/defunions, defunion-bys and defmaps of the build's
   namespaces (of the compiler's namespaces those it holds, not those that
   left the build): each union's global interface (cljf.ext/union-interface),
   whose properties are its keywords, keyed by their fqns, so that the union's
@@ -271,9 +271,12 @@
   its .d.ts's any, which would make the union any: its keyword is the
   fallback's), and a digest of the defaliases they and the union are made
   of, so that changing one, which its namespace's dependents don't see,
-  checks every namespace."
+  checks every namespace. A defmap's properties are its extensions, the
+  defaliases extend-map defines, keyed by their namespace (CljfMerged),
+  of the namespaces checked, and a digest of the defaliases they're made of."
   [namespaces checked]
   (let [iface   #(str "CljfUnion$" (string/replace (str (munge %1)) "." "$") "$" %2)
+        map-iface #(str "CljfMapExt$" (string/replace (str (munge %1)) "." "$") "$" %2)
         unions  (into #{} (for [[ns {:cljf.esm/keys [ts-unions]}] namespaces, n ts-unions] [ns n]))
         direct  (reduce (fn [m [target ms]] (update m target into ms))
                   (zipmap unions (repeat #{}))
@@ -291,6 +294,16 @@
                            (recur (into (vec more) (remove string?) ms) (conj seen x) (into kws (filter string?) ms))))
                        kws)))
         by-unions (into #{} (for [[ns {:cljf.esm/keys [ts-by-unions]}] namespaces, n (keys ts-by-unions)] [ns n]))
+        maps      (into #{} (for [[ns {:cljf.esm/keys [ts-maps]}] namespaces, n (keys ts-maps)] [ns n]))
+        ;; a defmap's extensions, [ns alias] of each namespace's, of a
+        ;; namespace checked (another's is its .d.ts's any, which would make
+        ;; the map any)
+        extensions (fn [m]
+                     (for [[_ {:cljf.esm/keys [ts-map-members]}] namespaces
+                           [ans an] (get ts-map-members m)
+                           :when (and (contains? checked ans)
+                                      (contains? (get-in namespaces [ans :cljf.esm/ts-aliases]) an))]
+                       [ans an]))
         ;; of a defalias still defined, in a namespace checked
         variants (fn [u]
                    (for [[_ {:cljf.esm/keys [ts-union-members]}] namespaces
@@ -337,6 +350,18 @@
                              (for [[ans an] (sort (distinct (map :alias as)))]
                                (str "import(" (pr-str (str "./" (util/ns->relpath ans :js))) ")." an)))
                            ";\n")))
+                  "  }\n")))
+         ;; a defmap's extensions, by their namespace, and a digest of the
+         ;; defaliases they're made of, as a defunion-by's variants'
+         (apply str
+           (for [[ns n :as m] (sort-by str maps)
+                 :let [es (sort (distinct (extensions m)))]]
+             (str "  interface " (map-iface ns n) " {\n"
+                  "    // " (hash (aliases (cons ns (map first es)))) "\n"
+                  (apply str
+                    (for [[ans an] es]
+                      (str "    " (pr-str (str ans)) ": "
+                           "import(" (pr-str (str "./" (util/ns->relpath ans :js))) ")." an ";\n")))
                   "  }\n")))
          "}\nexport {};\n")))
 

@@ -1398,6 +1398,123 @@
       (testing "without it, they're any, as before"
         (is (= [] (build {})))))))
 
+(deftest ts-check-maps-and-lookups
+  (if-not test-tsc
+    (println "ts-check-maps-and-lookups skipped: no TypeScript (set CLJF_TEST_NODE_MODULES)")
+    (let [dir      (temp-dir)
+          src      (doto (io/file dir "src") .mkdirs)
+          items    (fn [loading]
+                     (str "(ns test.mitems (:require [test.mdb :as db]))
+                           (defalias Item {:item-id uuid :title string})
+                           (extend-map db/AppDb {::items [map uuid Item] ::scores [map keyword number]})
+                           (extend-map db/AppDb {::loading? " loading "})
+                           (extend-map db/Closed {::extra string})
+                           (defn items [^[db/AppDb] db] (::items db))
+                           (defn item [^[ret items] is id] (get is id))
+                           (defn title [^[db/AppDb] db id] (:title (item (items db) id)))
+                           (defn user-name [^[db/AppDb] {:keys [user]}] (get-in user [:name]))
+                           (defn f [^[db/AppDb] db ^[db/Closed] c id ^[or [map string number] [map string string]] u]
+                             (.toUpperCase (user-name db))
+                             (.toFixed (user-name db) 1)
+                             (.toUpperCase (title db id))
+                             (.toFixed (::loading? db) 1)
+                             (:whatever db)
+                             (:whatever c)
+                             (.toUpperCase (::extra c))
+                             (assoc db ::loading? 1)
+                             (assoc (items db) id {:item-id id :title \"t\"})
+                             (assoc (items db) id 1)
+                             (assoc (items db) :k {:item-id id :title \"t\"})
+                             (assoc (::scores db) :k 1)
+                             (assoc-in (::scores db) [:x :y] 1)
+                             (assoc u \"a\" 1))
+                           (defn title-or [^[ret item] i] (if i (:title i) \"none\"))
+                           (defn g [] (.toUpperCase (title-or nil)))
+                           (defn h [^[or [map string number] [map number number]] u] (assoc u \"a\" 1))"))
+          warnings (atom [])
+          ;; ms: when the sources were modified, or a map of each's
+          build    (fn [sources ms]
+                     (reset! warnings [])
+                     (binding [esm/*generated-sources* (into {} (map (fn [[ns s]] (write-source! src ns s (get ms ns ms))))
+                                                         sources)
+                               ana/*cljs-warning-handlers* [(fn [type env extra]
+                                                              (when (= :ts-check type)
+                                                                (swap! warnings conj [ana/*cljs-file* (:line env) (:message extra)])))]]
+                       (esm/build {:main ['test.mitems 'test.muse] :output-dir (str (io/file dir "out")) :watch-dirs [(str src)]
+                                   :ts-check {:tsc test-tsc :strict-null true}}))
+                     (mapv (fn [[file line message]] [(.getName (io/file (str file))) line (re-find #"TS\d+" message)])
+                       (sort-by (juxt (comp str first) second) @warnings)))
+          sources  {'test.mdb  "(ns test.mdb)
+                                (defmap AppDb)
+                                (defmap Closed {:base number})
+                                (extend-map AppDb {:user {:name string}})"
+                    ;; of the extension of a namespace it doesn't require
+                    'test.muse "(ns test.muse (:require [test.mdb :as db]))
+                                (defn g [^[db/AppDb] d] (.toFixed (:test.mitems/loading? d) 1))"}
+          ms       (- (System/currentTimeMillis) 60000)]
+      (testing "a defmap is its base's keys and those each namespace's extend-maps add (twice too), an open base's
+                other keys any and a closed one's failing. A [map K V]'s lookups are a V or nil and its assoc checks
+                the key and value (a union's against each map's, assoc-in's inner maps too), [ret f] (not nil where tested) is f's result, and an untagged function's result is inferred through keyword
+                lookups, get, get-in and destructuring of typed values"
+        (is (= [["test_mitems.cljs" 12 "TS2551"] ["test_mitems.cljs" 13 "TS2531"] ["test_mitems.cljs" 14 "TS2339"]
+                ["test_mitems.cljs" 16 "TS2345"] ["test_mitems.cljs" 18 "TS2345"] ["test_mitems.cljs" 20 "TS2345"]
+                ["test_mitems.cljs" 21 "TS2345"] ["test_mitems.cljs" 23 "TS2345"] ["test_mitems.cljs" 24 "TS2345"]
+                ["test_mitems.cljs" 27 "TS2345"] ["test_muse.cljs" 2 "TS2339"]]
+               (build (assoc sources 'test.mitems (items "boolean")) ms))))
+      (testing "changing an extension retypes the map in the namespaces that don't require the extending one"
+        (is (= [["test_mitems.cljs" 12 "TS2551"] ["test_mitems.cljs" 13 "TS2531"] ["test_mitems.cljs" 16 "TS2345"]
+                ["test_mitems.cljs" 20 "TS2345"] ["test_mitems.cljs" 21 "TS2345"] ["test_mitems.cljs" 23 "TS2345"]
+                ["test_mitems.cljs" 24 "TS2345"] ["test_mitems.cljs" 27 "TS2345"]]
+               ;; only test.mitems modified
+               (build (assoc sources 'test.mitems (items "number"))
+                      {'test.mdb ms 'test.muse ms 'test.mitems (System/currentTimeMillis)}))))
+      (testing "extend-map takes a defmap's name"
+        (is (= "extend-map Nope: Nope isn't a defmap's name"
+               (try (build (assoc sources 'test.mitems "(ns test.mitems) (extend-map Nope {:a number})")
+                           (+ (System/currentTimeMillis) 1000))
+                    nil
+                    (catch Exception e
+                      (some #(re-find #"extend-map [^\n]*name" (str (ex-message %)))
+                        (take-while some? (iterate ex-cause e)))))))))))
+
+(deftest ts-check-ret-tags
+  (if-not test-tsc
+    (println "ts-check-ret-tags skipped: no TypeScript (set CLJF_TEST_NODE_MODULES)")
+    (let [dir      (temp-dir)
+          src      (doto (io/file dir "src") .mkdirs)
+          warnings (atom [])
+          build    (fn [sources ms]
+                     (reset! warnings [])
+                     (binding [esm/*generated-sources* (into {} (map (fn [[ns s]] (write-source! src ns s (get ms ns)))) sources)
+                               ana/*cljs-warning-handlers* [(fn [type env extra]
+                                                              (when (= :ts-check type)
+                                                                (swap! warnings conj [ana/*cljs-file* (:line env) (:message extra)])))]]
+                       (esm/build {:main ['test.rc] :output-dir (str (io/file dir "out")) :watch-dirs [(str src)]
+                                   :ts-check {:tsc test-tsc}}))
+                     (mapv (fn [[file line message]] [(.getName (io/file (str file))) line (re-find #"TS\d+" message)])
+                       (sort-by (juxt (comp str first) second) @warnings)))
+          ra       #(str "(ns test.ra) (defn f ^[" % "] [x] x)")
+          sources  {'test.rb "(ns test.rb (:require [test.ra :as a]))
+                              (defn g [^[ret a/f] x] x)
+                              (defalias R [ret a/f])
+                              (defn s [^[ret s] x] x)"
+                    ;; of a/f's result through test.rb's tags, not requiring test.ra
+                    'test.rc "(ns test.rc (:require [test.rb :as b]))
+                              (defn h [^[b/R] r]
+                                (.toFixed (b/g nil) 1)
+                                (.toUpperCase (b/g nil))
+                                (.toFixed r 1)
+                                (.toFixed (b/s 1) 1))"}
+          ms       (- (System/currentTimeMillis) 60000)]
+      ;; a [ret f] in f's own result type is any
+      (testing "[ret f] is f's result type in the namespaces using the tags naming it"
+        (is (= [["test_rc.cljs" 3 "TS2551"] ["test_rc.cljs" 5 "TS2551"]]
+               (build (assoc sources 'test.ra (ra "string")) {'test.ra ms 'test.rb ms 'test.rc ms}))))
+      (testing "changing f's result type rechecks them"
+        (is (= [["test_rc.cljs" 4 "TS2339"]]
+               (build (assoc sources 'test.ra (ra "number"))
+                      {'test.ra (System/currentTimeMillis) 'test.rb ms 'test.rc ms})))))))
+
 (deftest ts-check-inferred-returns
   (if-not test-tsc
     (println "ts-check-inferred-returns skipped: no TypeScript (set CLJF_TEST_NODE_MODULES)")
