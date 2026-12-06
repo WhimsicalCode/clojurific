@@ -1068,7 +1068,14 @@
      ;; :ts-check's TypeScript narrows it in the forms after it (a boolean
      ;; one's temporary is optimized away, into &&: and-or/optimize)
      `(if ~x (and ~@next) ~x)
-     (if #?(:clj (ts-guard-call? &env x) :cljs false)
+     (if #?(:clj (core/or (ts-guard-call? &env x)
+                          ;; a boolean test before a type guard's call: tested
+                          ;; itself too, so that the call is in the test's &&,
+                          ;; which TypeScript narrows by
+                          (core/and (core/or (core/seq? x) (core/symbol? x))
+                                    (core/some #(ts-guard-call? &env %) next)
+                                    (typed-expr? &env x '#{boolean})))
+            :cljs false)
        ;; a type guard's call, a boolean, false when it isn't true: tested
        ;; itself rather than bound to a temporary, so that its narrowing
        ;; reaches the forms after it, and as an if's test, its branch

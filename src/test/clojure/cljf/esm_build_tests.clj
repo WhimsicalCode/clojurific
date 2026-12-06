@@ -2551,7 +2551,10 @@
                       "(defn f23 [^[lib/Obj] o ^[lib/Obj] p] (cond-> o (lib/a? p) only-a))"
                       "(defn f24 [o] (cond-> o (lib/a? o) only-b))"
                       "(defn f25 [^[lib/Obj] o] (cond-> o true lib/reset (lib/a? o) only-a))"
-                      "(defn f26 [^[lib/Obj] o] (cond-> o true (lib/touch) (lib/a? o) only-a))"])
+                      "(defn f26 [^[lib/Obj] o] (cond-> o true (lib/touch) (lib/a? o) only-a))"
+                      "(defn f27 [^[lib/Obj] o x] (when (and (not (nil? x)) (lib/a? o) (:k x)) (only-a o)))"
+                      "(defn f28 [^[lib/Obj] o x] (when (and (not (nil? x)) (lib/a? o) (:k x)) (only-b o)))"
+                      "(defn f29 [^[lib/Obj] o x] (let [ok? (not (nil? x))] (when (and ok? (lib/a? o) (:k x)) (only-a o))))"])
           warnings (atom [])]
       (binding [esm/*generated-sources* (into {} [(write-source! src 'test.tg uses (System/currentTimeMillis))
                                                   (write-source! src 'test.tg-lib lib (System/currentTimeMillis))])
@@ -2566,13 +2569,13 @@
                 boolean. A tagged first param narrows too, a generic one's only of exact keywords (of a value of
                 the union, its false branch isn't narrowed), [is nil] is a guard, and a guard passed as a value is
                 its predicate. An and of a guard's call and other forms, booleans or not, narrows in them and as a
-                when's test, in its body. A cond-> test calling a guard of its expression, a local, narrows the
-                threaded value in its step while the steps before it return their argument's type (a generic
-                [fn [T] T]), not a test of another local or one that isn't a guard's call; an untagged value is
-                narrowed to the guard's type"
+                when's test, in its body, as does one whose boolean tests come before the call. A cond-> test
+                calling a guard of its expression, a local, narrows the threaded value in its step while the steps
+                before it return their argument's type (a generic [fn [T] T]), not a test of another local or one
+                that isn't a guard's call; an untagged value is narrowed to the guard's type"
         (is (= [[5 "TS1360"] [5 "TS1360"] [8 "TS1360"] [9 "TS1360"] [11 "TS1360"] [12 "TS2322"] [12 "TS2322"]
                 [16 "TS1360"] [17 "TS1360"] [20 "TS1360"] [23 "TS1360"] [25 "TS1360"] [26 "TS1360"] [27 "TS1360"]
-                [28 "TS1360"]]
+                [28 "TS1360"] [31 "TS1360"]]
                (mapv (fn [[line message]] [line (re-find #"TS\d+" message)]) (sort @warnings)))
             (pr-str @warnings))))))
 
