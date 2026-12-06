@@ -1398,6 +1398,94 @@
       (testing "without it, they're any, as before"
         (is (= [] (build {})))))))
 
+(deftest ts-check-inferred-returns
+  (if-not test-tsc
+    (println "ts-check-inferred-returns skipped: no TypeScript (set CLJF_TEST_NODE_MODULES)")
+    (let [dir      (temp-dir)
+          src      (doto (io/file dir "src") .mkdirs)
+          sources  (into {} [(write-source! src 'test.infer-lib
+                               "(ns test.infer-lib)
+                                (defalias C HTMLCanvasElement)
+                                (defn canvas ^[C] [] (.createElement js/document \"canvas\"))
+                                (defn maybe-canvas ^[? C] [x] (when x (canvas)))"
+                               (- (System/currentTimeMillis) 60000))
+                             (write-source! src 'test.infer
+                               "(ns test.infer (:require [test.infer-lib :as lib]))
+                                (defn el [] (let [c (lib/canvas)] c))
+                                (defn el-or-nil [x] (when x (lib/canvas)))
+                                (defn mode [x] (if x :light :dark))
+                                (defn local [^[HTMLCanvasElement] c] (do (js/console.log c) c))
+                                (defn thrown [x] (if x (lib/canvas) (throw (js/Error. \"no\"))))
+                                (defn untyped [x] (if x (lib/canvas) (get x :a)))
+                                (defn f []
+                                  (.getContext (el) 1)
+                                  (.getContext (el-or-nil true) 1)
+                                  (js/parseInt (mode true))
+                                  (.nope (local nil))
+                                  (.getContext (thrown true) 1)
+                                  (.nope (untyped 1)))
+                                (defn len ^[number] [^[string] s] (count s)) (defn up ^[string] [^[string] s] (.toUpperCase s))
+                                (defn only-num ^[number] [^[number] n] n)
+                                (defn g1 [^[string] s k] (cond-> s (= k 1) len (= k 2) up))
+                                (defn g2 [^[string] s k] (cond-> s (= k 1) up (= k 2) only-num))
+                                (defn g3 [k] (let [s (up \"a\")] (cond-> s (= k 1) up (= k 2) only-num)))
+                                (defn g4 [^[string] s k] (cond-> (if k (up s) s) (= k 1) len (= k 2) up))"
+                               (- (System/currentTimeMillis) 60000))
+                             ;; with :strict-null
+                             (write-source! src 'test.infer3
+                               "(ns test.infer3 (:require [test.infer-lib :as lib]))
+                                (defn maybe ^[? lib/C] [x] (when x (lib/canvas)))
+                                (defn via-or [x] (or (maybe x) (lib/canvas)))
+                                (defn via-if-let [x] (if-let [c (maybe x)] c (lib/canvas)))
+                                (defn via-loop [xs] (loop [xs xs] (if (seq xs) (recur (next xs)) (lib/canvas))))
+                                (defn hinted [] (let [^js c (lib/canvas)] c))
+                                (defn maybe-up ^[? string] [^[string] s] (when (seq s) (.toUpperCase s)))
+                                (defn up ^[string] [^[string] s] (.toUpperCase s))
+                                (defn select-id [ignored ^[for [T any] [fn [T] T]] f] f)
+                                (defn h [^[string] s k]
+                                  (.getContext (via-or 1) \"2d\")
+                                  (.getContext (via-if-let 1) \"2d\")
+                                  (.getContext (via-loop nil) 1)
+                                  (.nope (hinted))
+                                  ((select-id 0 (fn [x] x)) \"value\")
+                                  (cond-> s (= k 1) maybe-up (= k 2) up))
+                                (defn via-lib-or [] (or (lib/maybe-canvas 1) (lib/canvas)))
+                                (defn h2 [] (.getContext (via-lib-or) \"2d\"))
+                                (defn same-name [x]
+                                  (let [w (let [v (maybe x)] v)
+                                        v (lib/canvas)]
+                                    (if v w (lib/canvas))))
+                                (defn h3 [] (.getContext (same-name 1) \"2d\"))"
+                               (- (System/currentTimeMillis) 60000))
+                             ;; of a function inferred from another namespace's
+                             (write-source! src 'test.infer2
+                               "(ns test.infer2 (:require [test.infer :as infer]))
+                                (defn g [] (.getContext (infer/el) 1))"
+                               (- (System/currentTimeMillis) 60000))])
+          warnings (atom [])]
+      (binding [esm/*generated-sources* sources
+                ana/*cljs-warning-handlers* [(fn [type env extra]
+                                               (when (= :ts-check type)
+                                                 (swap! warnings conj [(:file env ana/*cljs-file*) (:line env) (:message extra)])))]]
+        (esm/build {:main ['test.infer 'test.infer2 'test.infer3] :output-dir (str (io/file dir "out")) :watch-dirs [(str src)]
+                    :ts-check {:tsc test-tsc :strict-null #{'test.infer3}}}))
+      (testing "an untagged function's result is its body's type when the forms it returns from are typed: a call of
+                a tagged function (of its namespace's names, in other namespaces too), through let, do and if (a nil
+                branch's nil, a throw's nothing), a tagged param, keywords; not when one isn't. A cond-> step of
+                another type than the value threaded makes it any after it, so the next steps aren't checked against
+                both types, while a step of its type keeps it, as does one of a value whose type the macro can't tell (19)
+                or of its type or nil (strict-null's 16). A branch returning the local its if tests isn't nil (or, if-let, of
+                another namespace's result too), but not another local of its name in a let local's init,
+                recur returns nothing, and a ^js local or a local of a generic function's tag leaves the result any"
+        (is (= [["test_infer.cljs" 9 "TS2769"] ["test_infer.cljs" 10 "TS2769"] ["test_infer.cljs" 11 "TS2345"]
+                ["test_infer.cljs" 12 "TS2339"] ["test_infer.cljs" 13 "TS2769"] ["test_infer.cljs" 18 "TS1360"]
+                ["test_infer.cljs" 19 "TS1360"]
+                ["test_infer2.cljs" 2 "TS2769"]
+                ["test_infer3.cljs" 13 "TS2769"] ["test_infer3.cljs" 16 "TS1360"]
+                ["test_infer3.cljs" 23 "TS2531"]]
+               (mapv (fn [[file line message]] [(.getName (io/file (str file))) line (re-find #"TS\d+" message)])
+                     (sort-by (juxt (comp str first) second) @warnings))))))))
+
 (deftest ts-check-type-tags
   (if-not test-tsc
     (println "ts-check-type-tags skipped: no TypeScript (set CLJF_TEST_NODE_MODULES)")

@@ -1013,10 +1013,11 @@
     ('#{boolean seq} (cljs.analyzer/infer-tag env ast))))
 
 #?(:clj
-   (core/defn- ts-call-tag
-     "For :ts-check, the params vector tag of the arity of a var's function
-     that form calls (cljs.analyzer's :cljf.esm/ts-returns), or nil: not of a
-     local's, a macro's or a dynamic var's."
+   (core/defn- ts-call-var-tag
+     "For :ts-check, [var tag] of the var whose function form calls and the
+     params vector tag of the arity it calls (cljs.analyzer's
+     :cljf.esm/ts-returns), or nil: not of a local's, a macro's or a dynamic
+     var's."
      [env form]
      (core/when (core/and (:ts-check (:options @env/*compiler*))
                           (core/seq? form) (core/symbol? (core/first form))
@@ -1027,9 +1028,86 @@
                   n (core/count (core/rest form))
                   rets (:cljf.esm/ts-returns v)]
          (core/when (core/and (:fn-var v) (core/not (:dynamic v)))
-           (if (core/contains? rets n)
-             (core/get rets n)
-             (core/when (core/>= n (:max-fixed-arity v 0)) (:variadic rets))))))))
+           (core/when-let [tag (if (core/contains? rets n)
+                                 (core/get rets n)
+                                 (core/when (core/>= n (:max-fixed-arity v 0)) (:variadic rets)))]
+             [v tag]))))))
+
+#?(:clj
+   (core/defn- ts-call-tag
+     "For :ts-check, the params vector tag of the arity of a var's function
+     that form calls (cljs.analyzer's :cljf.esm/ts-returns), or nil: not of a
+     local's, a macro's or a dynamic var's."
+     [env form]
+     (core/second (ts-call-var-tag env form))))
+
+#?(:clj
+   (core/defn- ts-union-members
+     "The members of TypeScript type t (a string) without null or
+     undefined, as a set: of a union, its top-level ones, each without
+     parentheses around it, so that types differing only in those compare
+     equal."
+     [t]
+     (core/let [unwrap (core/fn unwrap [^String t]
+                         (core/let [t (.trim t)
+                                    n (.length t)]
+                           (if (core/and (core/> n 1) (= \( (.charAt t 0)) (= \) (.charAt t (core/dec n)))
+                                         ;; the first ( closes at the end
+                                         (core/loop [i 0 d 0]
+                                           (core/when (core/< i n)
+                                             (core/let [c (.charAt t i)
+                                                        d (core/cond (= \( c) (core/inc d) (= \) c) (core/dec d) :else d)]
+                                               (if (core/zero? d) (= i (core/dec n)) (recur (core/inc i) d))))))
+                             (unwrap (subs t 1 (core/dec n)))
+                             t)))
+                split  (core/fn [^String t]
+                         (core/loop [i 0 d 0 from 0 out []]
+                           (if (= i (.length t))
+                             (conj out (subs t from))
+                             (core/let [c (.charAt t i)]
+                               (core/cond
+                                 (#{\( \[ \{ \<} c) (recur (core/inc i) (core/inc d) from out)
+                                 (core/or (#{\) \] \}} c)
+                                          (core/and (= \> c) (core/pos? i) (core/not= \= (.charAt t (core/dec i)))))
+                                 (recur (core/inc i) (core/dec d) from out)
+                                 (core/and (= \| c) (core/zero? d)) (recur (core/inc i) d (core/inc i) (conj out (subs t from i)))
+                                 :else (recur (core/inc i) d from out))))))]
+       (core/into #{}
+                  (core/comp (core/mapcat (core/fn m [t] (core/let [t (unwrap t) ms (split t)]
+                                                           (if (core/= 1 (core/count ms)) [t] (core/mapcat m ms)))))
+                             (core/remove #{"null" "undefined"}))
+                  [t]))))
+
+#?(:clj
+   (core/defn- ts-threaded-type
+     "For :ts-check, the TypeScript type of form, nil when the macro can't
+     tell: a tagged local's, an untagged let local's of its init's inferred
+     type (cljs.analyzer/ts-body-tag), a call's of a var with a return tag
+     (not a generic signature's or a guard's), or an if's whose branches are
+     of one type."
+     [env form]
+     (core/let [ok? (core/fn [tag] (core/and (core/vector? tag) (core/not ('#{for is if-nil} (core/first tag)))))
+                l   (core/when (core/simple-symbol? form) (core/get (:locals env) form))]
+       (core/cond
+         l (core/let [this {:ns (-> env :ns :name)}
+                      tag  (core/or (:param-tags (core/meta form)) (:param-tags (core/meta (:name l))))
+                      tag  (core/cond
+                             (core/or (= 'js (:tag (core/meta form))) (= 'js (:tag (core/meta (:name l))))) nil
+                             tag tag
+                             (core/and (= :let (:local l)) (:init l))
+                             (try (@#'cljs.analyzer/ts-body-tag (:init l) nil nil) (catch Exception _ nil)))]
+             (core/when (ok? tag)
+               (try (@#'comp/ts-var-type env this tag) (catch Exception _ nil))))
+
+         (core/and (core/seq? form) (= 'if (core/first form)) (core/= 4 (core/count form)))
+         (core/let [a (ts-threaded-type env (core/nth form 2))
+                    b (ts-threaded-type env (core/nth form 3))]
+           (core/when (core/and a b (= (ts-union-members a) (ts-union-members b))) a))
+
+         :else
+         (core/let [[v tag] (ts-call-var-tag env form)]
+           (core/when (ok? tag)
+             (try (@#'comp/ts-var-type env v tag) (catch Exception _ nil))))))))
 
 #?(:clj
    (core/defn- ts-guard-call?
@@ -1103,21 +1181,40 @@
                                          (core/and l (core/not (core/or (:mutable l) (:unsynchronized-mutable l)
                                                                         (:volatile-mutable l))))))
                         :cljs false)
-             steps (core/loop [[[test step] & more :as cs] (partition 2 clauses) same? guards? out []]
-                     (if (core/empty? cs)
-                       out
-                       (recur more
-                              (core/and same? #?(:clj (ts-preserving-step? &env step) :cljs false))
-                              (conj out
-                                    (if (core/and same? (core/seq? test) (= expr (second test))
-                                                  #?(:clj (ts-guard-call? &env test) :cljs false))
-                                      `(if ~test
-                                         (let [~(core/with-meta g {:cljf.esm/ts-guarded expr}) ~g]
-                                           (-> ~g ~step))
-                                         ~g)
-                                      `(if ~test (-> ~g ~step) ~g))))))]
+             ;; for :ts-check, a step whose result may be of another type than
+             ;; the value it's threaded (one with a return tag that isn't its
+             ;; argument's, of a value of another type, not one differing only in
+             ;; null) makes the value threaded after it any: its type would be
+             ;; the union of both, which the next steps, whose tests decide
+             ;; which it is (:right corners a rect, :left another), would be
+             ;; checked against. A step of an untagged function's is any
+             ;; already, and of a value of a type the macro can't tell (an
+             ;; untagged local's), TypeScript's union stays.
+             [steps anys]
+             (core/loop [[[test step] & more :as cs] (partition 2 clauses) same? guards?
+                         ty #?(:clj (ts-threaded-type &env expr) :cljs nil) out [] anys []]
+                       (if (core/empty? cs)
+                         [out anys]
+                         (core/let [preserving? #?(:clj (ts-preserving-step? &env step) :cljs false)
+                                    call  (if (core/seq? step) (core/list* (core/first step) g (core/rest step)) (core/list step g))
+                                    stepty (core/when-not preserving? #?(:clj (ts-threaded-type &env call) :cljs nil))
+                                    any?  #?(:clj (core/boolean (core/and ty stepty (core/not= (ts-union-members ty) (ts-union-members stepty))))
+                                                 :cljs false)]
+                           (recur more
+                                  (core/and same? preserving?)
+                                  (if preserving? ty stepty)
+                                  (conj out
+                                        (if (core/and same? (core/seq? test) (= expr (second test))
+                                                      #?(:clj (ts-guard-call? &env test) :cljs false))
+                                          `(if ~test
+                                             (let [~(core/with-meta g {:cljf.esm/ts-guarded expr}) ~g]
+                                               (-> ~g ~step))
+                                             ~g)
+                                          `(if ~test (-> ~g ~step) ~g)))
+                                  (conj anys any?)))))]
     `(let [~g ~expr
-           ~@(interleave (repeat g) (butlast steps))]
+           ~@(interleave (map (core/fn [any?] (if any? (core/with-meta g {:param-tags '[any]}) g)) anys)
+                         (butlast steps))]
        ~(if (empty? steps)
           g
           (last steps)))))

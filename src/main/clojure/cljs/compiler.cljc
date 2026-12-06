@@ -959,6 +959,13 @@
                          ;; a T or nil (of a map type's key, which may be left
                          ;; out too)
                          ? (if (= 1 (count args)) (str "(" (ty (first args)) " | null)") (bad x))
+                         ;; a type of another namespace's names, inferred from
+                         ;; a call of its var (cljs.analyzer/ts-body-tag)
+                         cljf.esm/in (if (and (= 2 (count args)) (symbol? (first args)) (vector? (second args)))
+                                       (str "(" (ts-type (assoc env :ns (get-in @env/*compiler* [::ana/namespaces (first args)]))
+                                                         (second args))
+                                            ")")
+                                       (bad x))
                          ;; only a map type's value
                          opt (bad x)
                          ;; only a fn's result

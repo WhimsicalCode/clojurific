@@ -2117,6 +2117,103 @@ x                          (not (contains? ret :info)))
              (let [f (nth tag 2 nil)]
                (and (vector? f) (= 'fn (first f)) (guard? (nth f 2 nil))))))))
 
+(defn- ts-body-tag
+  "For :ts-check, the ^[...] type tag of an untagged fn arity's value, its
+  body ast's, when the forms it returns from are typed: tagged locals,
+  untagged let locals of typed inits, calls of vars with a return tag for
+  the arity (resolved in the var's namespace, [cljf.esm/in ns T]),
+  keywords, strings, numbers and booleans,
+  through let, do and if (a union of the branches', nil's for a nil
+  branch, not nil of a local the test is, as (or x y) and if-let return).
+  throw and recur return none. nil when any of them isn't typed, which
+  leaves a call any: a ^js local's, a local of a generic function's or
+  guard's tag (which would be the arity's own signature), a call of the var
+  being defined, var-name, or of one its namespace defines after, def-line
+  (whose returns are a previous compile's)."
+  [ast var-name def-line]
+  (let [never ::never
+        tag-ok? (fn [tag] (not (and (vector? tag) ('#{for is if-nil} (first tag)))))
+        ;; a local's binding: its name, shadow depth and where it's bound,
+        ;; telling it from another of its name and depth, one out of scope
+        ;; where it's bound (in a let local's init)
+        lbind (fn [ast] (when-let [b (get-in ast [:env :locals (:name ast)])]
+                          [(:name b) (shadow-chain-length b) (:line b) (:column b)]))
+        bound? (fn [truthy b] (boolean (and b (some #(= % b) truthy))))
+        elem  (fn elem [ast truthy]
+                (case (:op ast)
+                  (:do :let :loop) (elem (if (= :do (:op ast)) (:ret ast) (:body ast)) truthy)
+                  (:throw :recur) never
+                  :if (let [t (:test ast)
+                            a (elem (:then ast) (cond-> truthy (and (= :local (:op t)) (lbind t)) (conj (lbind t))))
+                            b (elem (:else ast) truthy)]
+                        (when (and a b) [::or a b]))
+                  :const (let [v (:val ast)]
+                           (cond (nil? v) ::nil
+                                 (string? v) 'string
+                                 (number? v) 'number
+                                 (boolean? v) 'boolean
+                                 (and (keyword? v) (nil? (namespace v))) v))
+                  :local (let [m (meta (:form ast))
+                               b (when (#{:let :arg} (:local ast)) (meta (:name ast)))
+                               e (cond
+                                   (some #(= 'js (:tag %)) [m b]) nil
+                                   (or (:param-tags m) (:param-tags b))
+                                   (let [tag (or (:param-tags m) (:param-tags b))]
+                                     (when (tag-ok? tag) [::tag tag]))
+                                   ;; an untagged let local's, its init's
+                                   (and (= :let (:local ast)) (:init ast))
+                                   (elem (:init ast) truthy))]
+                           (if (and e (bound? truthy (lbind ast))) [::some e] e))
+                  :invoke (let [f (:fn ast) info (:info f) n (count (:args ast))
+                                same-ns? (= (:ns info) (-> ast :env :ns :name))]
+                            (when (and (= :var (:op f))
+                                       (not= var-name (:name info))
+                                       (not (and same-ns? def-line (:line info) (>= (:line info) def-line))))
+                              (let [rets (:cljf.esm/ts-returns info)
+                                    tag  (if (contains? rets n)
+                                           (get rets n)
+                                           (when (>= n (:max-fixed-arity info 0)) (:variadic rets)))]
+                                (cond
+                                  (nil? tag) nil
+                                  (ts-guard? tag) 'boolean
+                                  ('#{for if-nil} (first tag)) nil
+                                  (= 'cljf.esm/in (first tag)) [::tag tag]
+                                  same-ns? [::tag tag]
+                                  :else [::tag ['cljf.esm/in (:ns info) tag]]))))
+                  nil))
+        ;; a type form without nil: a [? T]'s T, an or's other members
+        some-type (fn some-type [t]
+                    (cond
+                      (and (vector? t) (= '? (first t)) (= 2 (count t))) (some-type (second t))
+                      ;; another namespace's tag: its type without nil, kept there
+                      (and (vector? t) (= 'cljf.esm/in (first t)))
+                      (let [[_ ns tag] t
+                            s (some-type (if (= 1 (count tag)) (first tag) tag))]
+                        (when (some? s) ['cljf.esm/in ns (if (vector? s) s [s])]))
+                      (and (vector? t) (= 'or (first t)))
+                      (let [ts (remove nil? (map some-type (rest t)))]
+                        (case (count ts) 0 nil 1 (first ts) (into '[or] ts)))
+                      :else t))
+        ;; the type form of an element: a tag's type (its one name or keyword
+        ;; unwrapped), or a union's
+        types (fn types [e]
+                (cond
+                  (= never e) []
+                  (= ::nil e) [nil]
+                  (and (vector? e) (= ::or (first e))) (into (types (second e)) (types (nth e 2)))
+                  (and (vector? e) (= ::some (first e))) (into [] (comp (map some-type) (remove nil?)) (types (second e)))
+                  (and (vector? e) (= ::tag (first e))) [(let [tag (second e)]
+                                                          (if (and (= 1 (count tag)) (not (vector? (first tag))))
+                                                            (first tag)
+                                                            tag))]
+                  :else [e]))]
+    (when-let [e (elem ast [])]
+      (let [ts (distinct (types e))]
+        (cond
+          (or (empty? ts) (every? nil? ts)) nil
+          (= 1 (count ts)) (let [t (first ts)] (if (vector? t) t [t]))
+          :else (into '[or] ts))))))
+
 (defn- ts-read-op
   "The function or macro symbol f names, unless it's one of params (as
   cljs.core's get-in, -> and = are macros, their vars'), else nil."
@@ -2451,7 +2548,8 @@ x                          (not (contains? ret :info)))
                                                                  ;; not an async arity's, whose calls are
                                                                  ;; promises of its body's value
                                                                  (when (and infer? (not (-> m :body :env :async)))
-                                                                   (ts-inferred-return (infer-tag env (:body m)))))]))
+                                                                   (or (ts-inferred-return (infer-tag env (:body m)))
+                                                                       (ts-body-tag (:body m) var-name (:line env)))))]))
                                                      (:methods init-expr))]
                                        (when (some some? (vals returns)) returns))
                                      (:cljf.esm/ts-returns (:top-fn sym-meta))))]
