@@ -1359,6 +1359,45 @@
                          0 19))
                 tsc)))))))
 
+(deftest ts-check-no-js-hints
+  (if-not test-tsc
+    (println "ts-check-no-js-hints skipped: no TypeScript (set CLJF_TEST_NODE_MODULES)")
+    (let [dir      (temp-dir)
+          src      (doto (io/file dir "src") .mkdirs)
+          sources  (into {} [(write-source! src 'test.hints
+                               "(ns test.hints (:require [test.hints-lib]))
+                                (defn f [^js a b]
+                                  (let [s \"^js in a string \\\" ^js\"
+                                        r #\"\\^js\"
+                                        c \\^
+                                        ^js/HTMLElement el b
+                                        ^jsx y 1]
+                                    ;; ^js in a comment
+                                    [s r c el y (.-x ^js a)]))
+                                #_(.-y ^js a) (comment (.-z ^js a))
+                                (defn g [^js b] b)"
+                               (- (System/currentTimeMillis) 60000))
+                             ;; a library's (not of the source directories)
+                             (write-source! (doto (io/file dir "lib") .mkdirs) 'test.hints-lib
+                               "(ns test.hints-lib) (defn g [^js a] (.-x a))"
+                               (- (System/currentTimeMillis) 60000))])
+          warnings (atom [])
+          build    #(binding [esm/*generated-sources* sources
+                              ana/*cljs-warning-handlers* [(fn [type env extra]
+                                                             (when (= :ts-check type)
+                                                               (swap! warnings conj [(:line env) (:column env) (:message extra)])))]]
+                      (reset! warnings [])
+                      (esm/build {:main 'test.hints :output-dir (str (io/file dir "out")) :watch-dirs [(str src)]
+                                  :ts-check (merge {:tsc test-tsc} %)})
+                      (sort @warnings))]
+      (testing ":no-js-hints reports the source directories' ^js and ^js/Type hints where they're written,
+                not in strings, regexes, comments or character literals, nor ^jsx, nor in #_ forms or comment
+                bodies, which aren't compiled"
+        (is (= [[2 42 "^js"] [6 41 "^js"] [9 54 "^js"] [11 42 "^js"]]
+               (mapv (fn [[line column message]] [line column (re-find #"^\^js" message)]) (build {:no-js-hints true})))))
+      (testing "without it, they're any, as before"
+        (is (= [] (build {})))))))
+
 (deftest ts-check-type-tags
   (if-not test-tsc
     (println "ts-check-type-tags skipped: no TypeScript (set CLJF_TEST_NODE_MODULES)")

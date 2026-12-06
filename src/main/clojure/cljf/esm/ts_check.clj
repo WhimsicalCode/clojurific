@@ -20,6 +20,9 @@
   characters, and \"../lib/src\", a source directory's): its namespaces are
   checked by a second tsc program, run alongside.
 
+  :ts-check {:no-js-hints true} reports the checked namespaces' ^js and
+  ^js/Type hints, which the check types any, as warnings too.
+
   :warnings {:ts-check :error} (or :warnings-as-errors) reports every
   diagnostic, then fails the build with their count, and fails a check that
   can't run (no tsc, a tsc failing without diagnostics)."
@@ -395,6 +398,101 @@
       (let [{:keys [line col]} (peek ms)]
         [(inc line) (inc col)]))))
 
+(defn- js-hints
+  "The positions ({:line :column}, 1-based) of the ^js and ^js/Type hints
+  of the forms ClojureScript reads and compiles in source s: not in
+  strings, regexes, comments or character literals, nor in forms #_
+  discards, (comment ...) bodies or a reader conditional's branches other
+  than the one ClojureScript reads (:cljs's, else :default's)."
+  [^String s]
+  (let [n            (.length s)
+        hints        (volatile! [])
+        delim?       (fn [c] (or (Character/isWhitespace (char c)) (string/includes? ",()[]{}\";" (str c))))
+        symbol-char? (fn [c] (or (Character/isLetterOrDigit (char c)) (string/includes? "*+!-_'?<>=.:#$&" (str c))))
+        at?          (fn [i c] (and (< i n) (= c (.charAt s i))))
+        closer?      (fn [i] (string/includes? ")]}" (str (.charAt s i))))
+        atom-end     (fn [i] (loop [i (min i n)] (if (and (< i n) (not (delim? (.charAt s i)))) (recur (inc i)) i)))
+        ;; the end of a string or regex whose opening quote is before i
+        str-end      (fn [i] (loop [i i]
+                               (cond (>= i n) n
+                                     (at? i \\) (recur (+ i 2))
+                                     (at? i \") (inc i)
+                                     :else (recur (inc i)))))]
+    (letfn [;; the position of the next form from i, after whitespace, commas,
+            ;; comments and #_ forms
+            (ws [i]
+              (loop [i i]
+                (cond
+                  (>= i n) n
+                  (let [c (.charAt s i)] (or (Character/isWhitespace c) (= \, c))) (recur (inc i))
+                  (at? i \;) (recur (let [j (.indexOf s "\n" (int i))] (if (neg? j) n j)))
+                  (and (at? i \#) (at? (inc i) \_)) (recur (form (+ i 2) true))
+                  :else i)))
+            ;; the end of the forms from i to the closing bracket's
+            (coll [i skip?]
+              (loop [j i]
+                (let [k (ws j)]
+                  (cond (>= k n) n
+                        (closer? k) (inc k)
+                        :else (let [m (form k skip?)] (recur (if (> m k) m (inc k))))))))
+            ;; the end of a reader conditional's branches from i, scanning the
+            ;; one ClojureScript reads
+            (branches [i skip?]
+              (loop [j i read? false]
+                (let [k (ws j)]
+                  (cond (>= k n) n
+                        (closer? k) (inc k)
+                        :else (let [key-end (form k true)
+                                    this?   (and (not read?) (contains? #{":cljs" ":default"} (subs s k key-end)))
+                                    end     (form key-end (or skip? (not this?)))]
+                                (recur (max end (inc k)) (or read? this?)))))))
+            ;; the end of the form from i (i, not past it, of a closing
+            ;; bracket), its hints added unless skip?
+            (form [i skip?]
+              (let [i (ws i)]
+                (if (>= i n)
+                  n
+                  (case (.charAt s i)
+                    (\) \] \}) i
+                    \( (let [k (ws (inc i))]
+                         (coll (inc i) (or skip? (and (.startsWith s "comment" (int k))
+                                                      (let [e (+ k 7)] (or (>= e n) (delim? (.charAt s e))))))))
+                    (\[ \{) (coll (inc i) skip?)
+                    \" (str-end (inc i))
+                    ;; a character literal: the character after the backslash,
+                    ;; and a name's others (\newline)
+                    \\ (atom-end (+ i 2))
+                    \^ (do (when (and (not skip?) (.startsWith s "js" (int (inc i)))
+                                      (let [k (+ i 3)] (or (>= k n) (= \/ (.charAt s k)) (not (symbol-char? (.charAt s k))))))
+                             (vswap! hints conj i))
+                           ;; the metadata, then the form it's on
+                           (form (form (inc i) skip?) skip?))
+                    (\' \` \@) (form (inc i) skip?)
+                    \~ (form (if (at? (inc i) \@) (+ i 2) (inc i)) skip?)
+                    \# (if (>= (inc i) n)
+                         n
+                         (case (.charAt s (inc i))
+                           (\( \{) (coll (+ i 2) skip?)
+                           \" (str-end (+ i 2))
+                           \? (let [j (if (at? (+ i 2) \@) (+ i 3) (+ i 2))]
+                                (if (at? j \() (branches (inc j) skip?) (atom-end j)))
+                           (\' \=) (form (+ i 2) skip?)
+                           \# (atom-end (+ i 2))
+                           ;; a tagged literal (#js, #inst) or a namespaced map
+                           ;; (#:a{}): its tag, then its form
+                           (form (atom-end (inc i)) skip?)))
+                    (atom-end i)))))]
+      (loop [i 0]
+        (when (< i n)
+          (let [j (form i false)]
+            (recur (if (> j i) j (inc i))))))
+      (let [starts (int-array (cons 0 (keep-indexed (fn [i c] (when (= \newline c) (inc i))) s)))]
+        (mapv (fn [o]
+                (let [r  (java.util.Arrays/binarySearch starts (int o))
+                      li (if (neg? r) (- (- r) 2) r)]
+                  {:line (inc li) :column (inc (- o (aget starts li)))}))
+              @hints)))))
+
 (defn- strict-null-ns
   "A predicate of the namespaces (ns and its source file) of a :strict-null
   set: those it names, those matching its symbols with a *, which matches
@@ -577,7 +675,13 @@
           :else
           {:checked     (mapv :ns (vals checked))
            :diagnostics
-           (vec
+           (into
+             ;; :no-js-hints: the checked namespaces' ^js hints, which are any
+             (vec (when (let [ts (:ts-check opts)] (and (map? ts) (:no-js-hints ts)))
+                    (for [{:keys [ns ^File source-file]} (vals checked)
+                          {:keys [line column]} (js-hints (slurp source-file))]
+                      {:ns ns :file (str source-file) :line line :column column
+                       :message "^js hint, which is any: give the value a type tag, ^[...] (^[any] for one that stays untyped)"})))
              (for [l lines
                    :let [[_ file line col code message] (re-matches diagnostic l)
                          path (some->> file (io/file root) canonical)
