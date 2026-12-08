@@ -793,9 +793,9 @@
 
 (def ^:private ts-reserved
   "TypeScript's own types and reserved words, which a type param, a typedef or
-  a .d.ts type can't be named, and a tag's operators, keyword, uuid and
-  collections."
-  '#{any unknown never void undefined null object string number boolean bigint symbol keyword uuid vector seq set
+  a .d.ts type can't be named, and a tag's operators, keyword, uuid, inst, regex,
+  array and collections."
+  '#{any unknown never void undefined null object string number boolean bigint symbol keyword uuid inst regex array vector seq set
      or and fn ts ? opt js for if-nil tuple map ret
      break case catch class const continue debugger default delete do else enum
      export extends false finally function if implements import in instanceof
@@ -826,13 +826,14 @@
      "The TypeScript type of a type tag, ^[...] (read as :param-tags), for
      :ts-check's casts. The vector is a type: a symbol names one (a global,
      js/Name, or alias/Name of an npm require), with arguments it applies a
-     generic ([Map string number]); [or a b] is a union, [fn [a b] r] a
-     function, a map a ClojureScript map's type of its keywords' values
+     generic ([Map string number]); [or a b] is a union, fn any function
+     (Function), [fn [a b] r] a typed function, a map a ClojureScript map's type of its keywords' values
      ({:mode string :size [? number]}, & any allowing others), [and a b]
      an intersection (a map type's keys and another's), [js {:x number}] a
      JavaScript object's, [ts \"...\"] TypeScript as is. [? T] is a
      T or nil, as a map's value a key that may be left out too, and [opt T] a
-     map's key that may be left out, but isn't nil. keyword is any keyword, uuid a UUID, [vector T],
+     map's key that may be left out, but isn't nil. keyword is any keyword, uuid a UUID, inst a Date,
+     regex a RegExp, array and [array T] a JS Array, [vector T],
      [seq T] and [set T] a collection of T's. nil is null,
      strings, numbers, booleans and keywords (cljs.core.Keyword of the
      keyword) are literal types. [for [T bound ...] [fn ...]] is a generic
@@ -914,8 +915,12 @@
                      (keyword? x) (str "CljfKeyword<" (pr-str (subs (str x) 1)) ">")
                      (= 'keyword x) "CljfKeyword<string>"
                      (= 'uuid x) "CljfUUID"
+                     (= 'fn x) "Function"
+                     (= 'inst x) "Date"
+                     (= 'regex x) "RegExp"
+                     (= 'array x) "Array<any>"
                      ('#{vector seq set} x) "CljfColl<any>"
-                     (symbol? x) (if ('#{or and fn ts ? opt js for if-nil tuple is map ret} x) (bad x) (tname x))
+                     (symbol? x) (if ('#{or and ts ? opt js for if-nil tuple is map ret} x) (bad x) (tname x))
                      ;; a ClojureScript map's, open (& any: other keys may be
                      ;; looked up) or not
                      (map? x) (case (get x '& ::closed)
@@ -929,7 +934,7 @@
                          ;; of map types, their keys (narrowed where they
                          ;; share one), closed when one of them is
                          and (if args (str "(" (string/join " & " (map ty args)) ")") (bad x))
-                         fn (str "(" (fnty ty x args) ")")
+                         fn (if args (str "(" (fnty ty x args) ")") "Function")
                          ;; a generic function: <T extends bound>(p0: T) => R
                          for (let [[binds f] args]
                                (if (and (= 2 (count args)) (vector? binds) (seq binds) (even? (count binds))
@@ -962,8 +967,8 @@
                               (bad x))
                          ;; on one line: the source map counts no newlines
                          ts (if (and (= 1 (count args)) (string? (first args)))
-                               (str "(" (string/replace (first args) #"[\r\n\u2028\u2029]+" " ") ")")
-                               (bad x))
+                              (str "(" (string/replace (first args) #"[\r\n\u2028\u2029]+" " ") ")")
+                              (bad x))
                          ;; a T or nil (of a map type's key, which may be left
                          ;; out too)
                          ? (if (= 1 (count args)) (str "(" (ty (first args)) " | null)") (bad x))
@@ -978,7 +983,12 @@
                          opt (bad x)
                          ;; only a fn's result
                          is (bad x)
-                         (keyword uuid) (if args (bad x) (ty h))
+                         (keyword uuid inst regex) (if args (bad x) (ty h))
+                         ;; a JavaScript Array of any or T's
+                         array (case (count args)
+                                 0 "Array<any>"
+                                 1 (str "Array<" (ty (first args)) ">")
+                                 (bad x))
                          ;; a vector of its elements' types, by position
                          tuple (if args (str "CljfTuple<[" (string/join ", " (map ty args)) "]>") (bad x))
                          ;; a collection of its elements' type
@@ -1345,7 +1355,7 @@
 
 (defn- ts-fn-tag?
   "Whether a local's :ts-check tag, at line of the namespace compiled, is a
-  function's, [fn ...] or [for ...], or names a cljf.ext/defalias of one: of a namespace
+  typed function's, [fn [params] ret] or [for ...], or names a cljf.ext/defalias of one: of a namespace
   required, or of the namespace above line (its emitting lags behind
   analyzing the defaliases after it)."
   [line tag]
@@ -1359,7 +1369,9 @@
           n   (when sym (symbol (name sym)))
           own (get-in @env/*compiler* [::ana/namespaces ans])]
       (cond
-        (and (vector? tag) ('#{fn for} (first tag))) true
+        (and (vector? tag)
+             (or (and (= 'fn (first tag)) (> (count tag) 1))
+                 (= 'for (first tag)))) true
         (and ans (not (seen [ans n]))
              (contains? (:cljf.esm/ts-aliases own) n)
              (or (not= ans ana/*cljs-ns*)

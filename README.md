@@ -491,6 +491,9 @@ A type tag, `^[...]` (Clojure 1.12's syntax for `:param-tags`), gives a local a 
 | `^[or :light :dark]` | the keyword `:light` or `:dark` |
 | `^[keyword]` | any keyword |
 | `^[uuid]` | a UUID (`#uuid`, `random-uuid`) |
+| `^[inst]` | `Date` (`#inst`, `js/Date`) |
+| `^[regex]` | `RegExp` (`#"..."`, `js/RegExp`) |
+| `^[array]`, `^[array number]` | `Array<any>`, `Array<number>` (a JavaScript array) |
 | `^[vector string]`, `^[seq number]`, `^[set :a]` | a collection of those elements |
 | `^[tuple FileType ItemType]` | a vector of a `FileType` then an `ItemType`: a vector literal is checked position by position, another vector as a collection of either |
 | `^[map uuid Item]` | a ClojureScript map of `uuid` keys and `Item` values: a lookup is an `Item` or nil, and `assoc` checks the key and the value |
@@ -500,6 +503,7 @@ A type tag, `^[...]` (Clojure 1.12's syntax for `:param-tags`), gives a local a 
 | `^[{:mode [or :light :dark] & any}]` | the same, and any other keys |
 | `^[and Item {:item-type :file :data FileData}]` | `Item & {...}`: `Item`'s keys and these, narrowed where they share one |
 | `^[goog.date/UtcDateTime]` | an export of a goog shim, typed by its `.d.ts` |
+| `^[fn]` | `Function`, any function |
 | `^[fn [MouseEvent] void]` | `(p0: MouseEvent) => void` |
 | `^[js {:x number :y [? string] "a-b" true}]` | `{x: number, y?: string \| null, "a-b": true}`, a JavaScript object |
 | `^[for [T any] [fn [[Array T]] T]]` | `<T>(p0: Array<T>) => T`, a generic function, on a params vector |

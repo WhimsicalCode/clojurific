@@ -2060,6 +2060,42 @@
           (is (= [[3 "TS2345"] [3 "TS2554"]]
                  (build "(defn f [^[fn [MouseEvent] void] cb ^[MouseEvent] e] (cb e)
                            (cb 1) (cb e e))"))))
+        (testing "bare fn is Function, standalone and inside compound tags and defaliases"
+          (is (= [[10 "TS1360"] [10 "TS2740"] [11 "TS2740"] [12 "TS1360"] [13 "TS1360"] [15 "TS2352"]]
+                 (build "(defalias Handler [or fn keyword])
+                         (defalias AnyFn fn)
+                         (defn run-fn [^[fn] cb] (cb 1 2))
+                         (defn run-any [^[AnyFn] cb] (cb 1))
+                         (defn run-handler [^[Handler] h] h)
+                         (defn with-opts [^[{:cb fn :opt [? fn]}] {:keys [cb opt]}] [cb opt])
+                         (defn ret-fn ^[fn] [^[fn] f] f)
+                         (defn uses []
+                           (run-fn (fn [x] x)) (run-fn inc) (run-fn :bad) (run-fn \"no\")
+                           (run-any (fn [x] x)) (run-any :bad)
+                           (run-handler :ok) (run-handler (fn [] nil)) (run-handler 123)
+                           (with-opts {:cb (fn [] nil)}) (with-opts {:cb :bad})
+                           (ret-fn (fn [] nil))
+                           (let [^[fn] bad-ret 123] bad-ret))")))
+          (let [out (slurp (io/file dir "out" "test" "tags.js"))]
+            (is (string/includes? out "cb.cljs$core$IFn$_invoke$arity$2"))
+            (is (string/includes? out "cb.cljs$core$IFn$_invoke$arity$1"))))
+        (testing "array, [array T], inst and regex alias Array, Date and RegExp"
+          (is (= [[5 "TS2339"] [10 "TS2322"] [11 "TS1360"] [11 "TS1360"] [12 "TS1360"] [13 "TS1360"] [13 "TS1360"] [16 "TS2352"]]
+                 (build "(defalias Nums [array number])
+                         (defalias AnyArr array)
+                         (defalias Pattern [or regex string])
+                         (defn check-nums [^[array number] xs] [(.toFixed (aget xs 0)) (.toUpperCase (aget xs 0))])
+                         (defn check-any [^[AnyArr] xs] (.-length xs))
+                         (defn check-inst [^[inst] d] (.getTime d))
+                         (defn check-regex [^[regex] r ^[Pattern] p] [(.test r \"a\") p])
+                         (defn uses []
+                           (check-nums #js [1 2]) (check-nums #js [\"a\"])
+                           (check-any #js [1 \"a\"]) (check-any [1 2]) (check-any \"no\")
+                           (check-inst (js/Date.)) (check-inst #inst \"2026-01-01T00:00:00Z\") (check-inst \"2026-01-01\")
+                           (check-regex #\"abc\" \"s\") (check-regex (js/RegExp. \"a\") #\"b\") (check-regex \"no\" :bad)
+                           (let [^[{:xs [array number] :at [? inst] :re [? regex]}] m {:xs #js [1] :at (js/Date.) :re #\"x\"}] m)
+                           (check-nums #js [1])
+                           (let [^[{:xs [array string]}] bad {:xs #js [1]}] bad))"))))
         (testing "values threaded through some-> in a let binding, whose temporaries the compiler declares
                   uninitialized, stay typed"
           (is (= [[3 "TS2339"] [4 "TS2339"]]
@@ -2340,10 +2376,24 @@
                                 (+ (System/currentTimeMillis) 5000)))))
           (is (= "defalias: a name is a symbol of a TypeScript identifier"
                  (cause #(build uses "(ns test.al-lib (:require [cljf.ext :refer [defalias]]))\n(defalias uuid number)"
-                                (+ (System/currentTimeMillis) 6000)))))))
+                                (+ (System/currentTimeMillis) 6000)))))
+          (is (= "defalias: a name is a symbol of a TypeScript identifier"
+                 (cause #(build uses "(ns test.al-lib (:require [cljf.ext :refer [defalias]]))\n(defalias fn number)"
+                                (+ (System/currentTimeMillis) 7000)))))
+          (is (= "defalias: a name is a symbol of a TypeScript identifier"
+                 (cause #(build uses "(ns test.al-lib (:require [cljf.ext :refer [defalias]]))\n(defalias array number)"
+                                (+ (System/currentTimeMillis) 8000)))))
+          (is (= "defalias: a name is a symbol of a TypeScript identifier"
+                 (cause #(build uses "(ns test.al-lib (:require [cljf.ext :refer [defalias]]))\n(defalias inst number)"
+                                (+ (System/currentTimeMillis) 9000)))))
+          (is (= "defalias: a name is a symbol of a TypeScript identifier"
+                 (cause #(build uses "(ns test.al-lib (:require [cljf.ext :refer [defalias]]))\n(defalias regex number)"
+                                (+ (System/currentTimeMillis) 10000)))))))
       (testing "an invalid type tag fails the compile, naming it"
-        (doseq [tag ["[fn string]" "[:nope string]" "[{:x [? string number]}]" "[nope/T]" "[ts \"*/\"]" "[or]" "[?]" "[? string number]" "[opt string]" "[{:x [opt string number]}]" "[js string]" "[{\"a\" number}]" "[{& string}]" "[js {& any}]" "[keyword string]" "[uuid string]" "[vector]" "[seq string number]"
-                     "[for [T any] T]" "[for [string any] [fn [string] string]]" "[for [T any T number] [fn [T] T]]"
+        (doseq [tag ["[fn string]" "[fn []]" "[:nope string]" "[{:x [? string number]}]" "[nope/T]" "[ts \"*/\"]" "[or]" "[?]" "[? string number]" "[opt string]" "[{:x [opt string number]}]" "[js string]" "[{\"a\" number}]" "[{& string}]" "[js {& any}]" "[keyword string]" "[uuid string]" "[inst string]" "[regex string]" "[array string number]" "[vector]" "[seq string number]"
+                     "[for [T any] T]" "[for [T any] fn]" "[for [T any] [fn]]"
+                     "[for [array any] [fn [array] array]]" "[for [inst any] [fn [inst] inst]]" "[for [regex any] [fn [regex] regex]]"
+                     "[for [string any] [fn [string] string]]" "[for [T any T number] [fn [T] T]]"
                      "[for [my-type any] [fn [my-type] my-type]]" "[if-nil string]"]]
           (is (thrown-with-msg? clojure.lang.ExceptionInfo
                 (re-pattern (str "Invalid TypeScript type tag \\^" (java.util.regex.Pattern/quote tag)))
