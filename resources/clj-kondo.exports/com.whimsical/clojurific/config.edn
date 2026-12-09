@@ -1,0 +1,24 @@
+{;; cljf.ext's macros need no require in ClojureScript, as cljs.core's don't: clj-kondo resolves a
+ ;; bare call to the namespace it's in, so cljf-any-ns's hooks catch it in any namespace, and
+ ;; hooks.cljf.ext/implicit lints an unresolved one in ClojureScript as cljf.ext's
+ :ns-groups [{:name cljf-any-ns :pattern ".*"}
+             {:name cljf-cljs-files :filename-pattern "\\.cljs$"}]
+ :hooks {:analyze-call {cljf-any-ns/! hooks.cljf.ext/implicit
+                        cljf-any-ns/defalias hooks.cljf.ext/implicit
+                        cljf-any-ns/defclass hooks.cljf.ext/implicit
+                        cljf-any-ns/defmap hooks.cljf.ext/implicit
+                        cljf-any-ns/defunion hooks.cljf.ext/implicit
+                        cljf-any-ns/defunion-by hooks.cljf.ext/implicit
+                        cljf-any-ns/extend-map hooks.cljf.ext/implicit
+                        cljf-any-ns/extend-union hooks.cljf.ext/implicit}}
+ ;; the macro's name itself, which clj-kondo reports before the hook rewrites the call
+ :config-in-ns {cljf-cljs-files {:linters {:unresolved-symbol {:exclude [! defalias defclass defmap defunion
+                                                                         defunion-by extend-map extend-union]}}}}
+ ;; the macros defining a name, whose type tags' symbols (number, opt, ...) aren't vars
+ :lint-as {cljf.ext/defalias clj-kondo.lint-as/def-catch-all
+           cljf.ext/defclass clj-kondo.lint-as/def-catch-all
+           cljf.ext/defmap clj-kondo.lint-as/def-catch-all
+           cljf.ext/defunion clj-kondo.lint-as/def-catch-all
+           cljf.ext/defunion-by clj-kondo.lint-as/def-catch-all}
+ ;; extend-map's type tags
+ :config-in-call {cljf.ext/extend-map {:ignore [:unresolved-symbol]}}}

@@ -55,6 +55,9 @@
     (when-not (zero? exit)
       (throw (ex-info (str "script/stamp-version failed: " err) {}))))
   (b/copy-dir {:src-dirs ["builds/clojars/src/clojure" "builds/clojars/src/cljs"] :target-dir class-dir})
+  ;; the clj-kondo config clj-kondo --copy-configs imports, outside the compiler's sources, whose
+  ;; hash is a dev build's compiler version
+  (b/copy-dir {:src-dirs ["resources"] :target-dir class-dir :include "clj-kondo.exports/**"})
   (b/jar {:class-dir class-dir :jar-file jar-file})
   (println "Wrote" jar-file))
 

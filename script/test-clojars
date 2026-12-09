@@ -21,7 +21,10 @@ printf '(ns smoke.core)\n(println "smoke" (+ 1 2))\n' > "$dir/project/src/smoke/
 (
   cd "$dir/project"
   # the installed jar, not the fork's sources
-  clojure -Spath | tr ':' '\n' | grep -qx "$dir/m2/com/whimsical/clojurific/$version/clojurific-$version.jar"
+  jar="$dir/m2/com/whimsical/clojurific/$version/clojurific-$version.jar"
+  clojure -Spath | tr ':' '\n' | grep -qx "$jar"
+  unzip -l "$jar" | grep -q 'clj-kondo.exports/com.whimsical/clojurific/config.edn'
+  unzip -l "$jar" | grep -q 'clj-kondo.exports/com.whimsical/clojurific/hooks/cljf/ext.clj'
   clojure -M -m cljf.esm build '{:main smoke.core :output-dir "out"}'
   output=$(node out/smoke/core.js)
   test "$output" = "smoke 3"

@@ -20,6 +20,7 @@ releases, see its [changelog](https://github.com/clojure/clojurescript/blob/mast
 - Map destructuring's `:excess` of a plain JavaScript object, such as React's props, is a new plain object of its other own properties, as JavaScript's object rest (`{a, ...rest}`) is, instead of throwing.
 - Experimental: `:ts-check` checks `#x` literals' props as TypeScript checks JSX's: a tag's against its JSX runtime's intrinsic elements, a function component's against its props' type.
 - The Closure Library and transit-js shims have TypeScript declarations, written next to them in a build (unless `:esm-dts false`): TypeScript importing `goog.Uri`, `goog.net.XhrIo`, `goog.date.DateTime`, `goog.math.Long`, `goog.string`, transit or any other shim type checks its calls, and editors complete them. The converted shims' (`goog/Uri.js`, `goog/net.js`, `goog/date.js`, `com/cognitect/`) are generated from their Closure JSDoc by `script/gen-goog-shims`, the others' are hand written.
+- clj-kondo config, exported from the jar, for `cljf.ext`'s macros: their calls lint as definitions and type tags, including bare calls in ClojureScript namespaces that don't require `cljf.ext`.
 
 ### Changed
 
