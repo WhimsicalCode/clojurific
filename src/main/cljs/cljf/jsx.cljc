@@ -113,17 +113,75 @@
     (static-child? env form) (arg form)
     :else (arg (wrap 'cljf.jsx/child form))))
 
-(defn- style-code
-  "A :style value: a map literal as a JavaScript object (keyword values as
-  their names), other values converted at runtime unless known to be
-  JavaScript values."
+(defn- style-obj-code
+  "A :style map literal's JavaScript object, keyword values as their names."
+  [m]
+  (js-obj-code (map (fn [[k v]] [(prop-name k) (arg (if (keyword? v) (name v) v))]) m)))
+
+(defn- core-head
+  "The cljs.core name of the head h of a form when it's cljs.core's: h
+  qualified with cljs.core, or unqualified unless a local, the namespace's
+  :refer-clojure :exclude or a referred or renamed var of another namespace
+  hides it; else nil."
+  [env h]
+  (cond
+    (= "cljs.core" (namespace h)) (symbol (name h))
+    (or (namespace h)
+        (get-in env [:locals h])
+        (contains? (get-in env [:ns :excludes]) h)
+        (some #(contains? (get-in env [:ns %]) h) [:uses :use-macros :renames :rename-macros]))
+    nil
+    :else h))
+
+(defn- style-form
+  "A :style value's form: a map literal as a JavaScript object, as are those
+  the branches of if, when and cond, and the bodies of do and let, evaluate
+  to (so that (when c {:top 1}) is checked as one too), their values as they
+  are; other values converted at runtime unless known to be JavaScript
+  values (or nil or strings), as are maps with keys computed at runtime."
   [env v]
   (cond
-    (map? v)
-    (js-obj-code (map (fn [[k v]] [(prop-name k) (arg (if (keyword? v) (name v) v))]) v))
+    (and (map? v) (every? #(or (keyword? %) (string? %)) (keys v)))
+    (let [[t args] (style-obj-code v)]
+      (with-meta (list* 'js* t args) (assoc (pos v) :tag 'js)))
 
-    (or (nil? v) (string? v) (js-tagged? env v)) (arg v)
-    :else (arg (wrap 'cljf.jsx/style v))))
+    (or (nil? v) (string? v) (js-tagged? env v)) v
+
+    (and (seq? v) (symbol? (first v)) (core-head env (first v)))
+    (let [[h & more] v
+          ;; v with its last form replaced by that form's style-form in env
+          last-in  (fn [env] (with-meta (concat (butlast v) [(style-form env (last v))]) (meta v)))]
+      (case (core-head env h)
+        (if if-not) (if (<= 2 (count more) 3)
+                      (with-meta (list* h (first more) (map #(style-form env %) (rest more))) (meta v))
+                      (wrap 'cljf.jsx/style v))
+        (when when-not) (if (<= 2 (count more)) (last-in env) (wrap 'cljf.jsx/style v))
+        cond (if (even? (count more))
+               (with-meta (cons h (mapcat (fn [[test then]] [test (style-form env then)]) (partition 2 more))) (meta v))
+               (wrap 'cljf.jsx/style v))
+        do (if (seq more) (last-in env) v)
+        ;; the locals they bind shadow env's (and cljs.core's names), untagged
+        (let when-let when-some)
+        (let [bindings (first more)]
+          (if (and (vector? bindings) (<= 2 (count more)))
+            ;; every name in the binding forms, as the locals destructuring may bind
+            ;; ({:keys [ui/when :cond]} binds when and cond): one too many only
+            ;; leaves a form to be converted at runtime
+            (let [names (->> (take-nth 2 bindings) (tree-seq coll? seq)
+                             (filter #(or (symbol? %) (keyword? %)))
+                             (map #(symbol (name %))))]
+              (last-in (update env :locals #(reduce (fn [m n] (assoc m n {:name n})) % names))))
+            (wrap 'cljf.jsx/style v)))
+        (wrap 'cljf.jsx/style v)))
+
+    :else (wrap 'cljf.jsx/style v)))
+
+(defn- style-code
+  "A :style value's code, see style-form."
+  [env v]
+  (if (and (map? v) (every? #(or (keyword? %) (string? %)) (keys v)))
+    (style-obj-code v)
+    (arg (style-form env v))))
 
 (defn- prop-value
   "A prop's value: a DOM element's (dom?) keyword literal as its name, other

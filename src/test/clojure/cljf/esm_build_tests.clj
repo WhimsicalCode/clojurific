@@ -495,8 +495,14 @@
   (let [dir     (temp-dir)
         ms      (- (System/currentTimeMillis) 60000)
         runtime (io/file dir "node_modules" "react" "jsx-runtime.js")
-        sources (into {} [(write-source! dir 'test.jsx
-                            "(ns test.jsx)
+        sources (into {} [;; a namespace's own when, which isn't looked into
+                          (write-source! dir 'test.excl
+                            "(ns test.excl (:refer-clojure :exclude [when]))
+                             (defn when [_ m] (assoc m :left 2))
+                             (defn el [] #x [:em {:style (when true {:top 1})}])"
+                            ms)
+                          (write-source! dir 'test.jsx
+                            "(ns test.jsx (:require [test.excl]))
                              (defn Item [^js p] #x [:li (.-label p)])
                              (defn view [{:keys [items extra style n]}]
                                #jsx [:<>
@@ -504,7 +510,14 @@
                                                    :style {:fontSize 12 :--gap \"1px\"} :key \"k\"}
                                       (if (seq items) #x [:ul (for [i items] #x [Item {:label i :key i}])] \"none\")
                                       n]
-                                     [:p {:& extra :title \"t\" :style style}]])
+                                     [:p {:& extra :title \"t\" :style style}]
+                                     [:i {:style (when (seq items) (let [o 1] {:display :block :order o}))}]
+                                     [:b {:style (when n {(str \"--\" \"w\") \"1px\"})}]
+                                     [:s {:style (cond (not n) {:top 1} (seq items) {:left 2} :else nil)}]
+                                     [:u {:style (let [when (fn [_ m] (assoc m :left 2))] (when true {:top 1}))}]
+                                     [:q {:style (let [{:keys [ui/when]} {:ui/when (fn [_ m] (assoc m :left 2))}] (when true {:top 1}))}]
+                                     [:a {:style {(str \"--\" \"h\") \"2px\"}}]
+                                     (test.excl/el)])
                              (js/console.log (js/JSON.stringify
                                (view {:items [1 2] :n 3 :extra {:tabIndex 2 :aria-label \"l\"} :style {:zIndex 1}})))"
                             ms)])]
@@ -524,7 +537,12 @@
       (testing "only the values the compiler can't see into are converted"
         (is (string/includes? out "{...cljf$jsx.props(extra), \"title\": \"t\", \"style\": cljf$jsx.style(style)}"))
         (is (string/includes? out "jsx(test$jsx$Item, {\"label\": i}, (i ?? undefined))"))
-        (is (string/includes? out "cljf$jsx.child(n)"))))
+        (is (string/includes? out "cljf$jsx.child(n)")))
+      (testing "and so are the style map literals that the branches of when and the bodies of let evaluate to"
+        (is (string/includes? out "{\"display\": \"block\", \"order\": o}"))
+        (is (string/includes? out "{\"left\": (2)}"))
+        ;; style, the maps whose keys are computed, and the lets binding their own when
+        (is (= 5 (count (re-seq #"cljf\$jsx\.style\(" out))))))
     (let [proc (.start (doto (ProcessBuilder. ["node" (str (io/file dir "out" "test" "jsx.js"))])
                          (.redirectErrorStream true)))
           res  (json/read-str (string/trim (slurp (.getInputStream proc))))]
@@ -538,7 +556,14 @@
                                                                     {"type" "test$jsx$Item" "key" 2 "props" {"label" 2}}]}}
                                               3]}}
                         {"type" "p" "key" nil
-                         "props" {"tabIndex" 2 "aria-label" "l" "title" "t" "style" {"zIndex" 1}}}]}}
+                         "props" {"tabIndex" 2 "aria-label" "l" "title" "t" "style" {"zIndex" 1}}}
+                        {"type" "i" "key" nil "props" {"style" {"display" "block" "order" 1}}}
+                        {"type" "b" "key" nil "props" {"style" {"--w" "1px"}}}
+                        {"type" "s" "key" nil "props" {"style" {"left" 2}}}
+                        {"type" "u" "key" nil "props" {"style" {"top" 1 "left" 2}}}
+                        {"type" "q" "key" nil "props" {"style" {"top" 1 "left" 2}}}
+                        {"type" "a" "key" nil "props" {"style" {"--h" "2px"}}}
+                        {"type" "em" "key" nil "props" {"style" {"top" 1 "left" 2}}}]}}
              res)))))
 
 (defn- stub-jsx-runtime!
@@ -2420,7 +2445,7 @@
                                    #x [:<> [:my-el {:foo 1}]]
                                    #x [Gen {:items #js [1] :render (fn [v] (.toFixed v))}]
                                    #x [Cls {:ref r}] #x [Poly {:component \"a\" :href \"/x\"}]
-                                   #x [:div {:className (when f \"a\") :onClick (when f f)}]])
+                                   #x [:div {:className (when f \"a\") :onClick (when f f)}] #x [:div {:style (when f {:top 1})}]])
                                 (defn bad [f] [#x [:div {:onClik f}]
                                    #x [:div {:onClick \"x\"}]
                                    #x [Button {:label 1}]
@@ -2444,8 +2469,10 @@
                                    #x [Open {:size 1}]
                                    #x [Kw {:mode :c}]])
                                 (defn Nilable [^[? {:label string}] p] p)
-                                (defn bad-more [] [#x [Kw {:mode :a :on-chnage 1}]
-                                   #x [Nilable {:label 1}]])"
+                                (defn bad-more [f] [#x [Kw {:mode :a :on-chnage 1}]
+                                   #x [Nilable {:label 1}]
+                                   #x [:div {:style (when f {:topp 1})}]
+                                   #x [:div {:style (cond (not f) {:top 1} :else {:lft 2})}]])"
                                ms)
                              ;; a runtime relative to the namespace's source
                              (write-source! src 'test.rel
@@ -2468,7 +2495,7 @@
                           "export const Fragment: (props: {children?: any}) => any;\n"))
           ;; a JSX runtime's types, as react/jsx-runtime's
           _        (spit (io/file ts "jsx-runtime.d.ts")
-                     (runtime (str " div: {className?: string; onClick?: (e: MouseEvent) => void; \"aria-busy\"?: boolean; children?: any};"
+                     (runtime (str " div: {className?: string; onClick?: (e: MouseEvent) => void; \"aria-busy\"?: boolean; style?: {top?: number}; children?: any};"
                                    " span: {children?: any} ")))
           _        (spit (io/file ts "nojsx-runtime.d.ts") (runtime nil))
           _        (doto (io/file src "rt" "jsx-runtime.js") io/make-parents (spit "export function jsx() {}\n"))
@@ -2502,7 +2529,8 @@
                 ["test_jsx.cljs" 17 "TS2322"] ["test_jsx.cljs" 19 "TS2339"] ["test_jsx.cljs" 20 "TS2339"]
                 ["test_jsx.cljs" 27 "TS2769"] ["test_jsx.cljs" 28 "TS2769"] ["test_jsx.cljs" 29 "TS2769"]
                 ["test_jsx.cljs" 30 "TS2769"] ["test_jsx.cljs" 31 "TS2769"] ["test_jsx.cljs" 32 "TS2769"]
-                ["test_jsx.cljs" 34 "TS2769"] ["test_jsx.cljs" 35 "TS2769"] ["test_rel.cljs" 2 "TS2353"]]
+                ["test_jsx.cljs" 34 "TS2769"] ["test_jsx.cljs" 35 "TS2769"] ["test_jsx.cljs" 36 "TS2353"] ["test_jsx.cljs" 37 "TS2353"]
+                ["test_rel.cljs" 2 "TS2353"]]
                (mapv (fn [[file line message]] [file line (re-find #"TS\d+" message)]) (sort @warnings)))
             (pr-str @warnings)))
       (testing "with :strict-null, a prop's nil is a prop left out (React's undefined)"
@@ -2516,7 +2544,7 @@
         (is (= [["test_jsx.cljs" 11] ["test_jsx.cljs" 12] ["test_jsx.cljs" 13] ["test_jsx.cljs" 14] ["test_jsx.cljs" 15]
                 ["test_jsx.cljs" 16] ["test_jsx.cljs" 17] ["test_jsx.cljs" 19] ["test_jsx.cljs" 20]
                 ["test_jsx.cljs" 27] ["test_jsx.cljs" 28] ["test_jsx.cljs" 29] ["test_jsx.cljs" 30] ["test_jsx.cljs" 31]
-                ["test_jsx.cljs" 32] ["test_jsx.cljs" 34] ["test_jsx.cljs" 35] ["test_rel.cljs" 2]]
+                ["test_jsx.cljs" 32] ["test_jsx.cljs" 34] ["test_jsx.cljs" 35] ["test_jsx.cljs" 36] ["test_jsx.cljs" 37] ["test_rel.cljs" 2]]
                (sort @warnings))))
       (testing "without :ts-check, the runtime's calls aren't cast"
         (binding [esm/*generated-sources* sources]
