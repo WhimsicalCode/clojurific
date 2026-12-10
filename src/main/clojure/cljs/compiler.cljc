@@ -3362,15 +3362,27 @@
 (defmethod emit* :host-call [ast] (emit-dot ast))
 
 (defmethod emit* :js
-  [{:keys [op env code segs args]}]
+  [{:keys [op env code segs args form]}]
   (if (and code #?(:clj  (.startsWith ^String (string/trim code) "/*")
                    :cljs (gstring/startsWith (string/trim code) "/*")))
     (emits code)
     (emit-wrap env
       (if code
         (emits (esm-rewrite-core-refs code))
-        (emits (interleave (concat (map esm-rewrite-core-refs segs) (repeat nil))
-                           (concat args [nil])))))))
+        (let [[segs args]
+              (if (:cljf.jsx/ts-component (meta form))
+                ;; a #x literal's call of its JSX runtime with a component, its
+                ;; second arg: a tagged fn's var cast to its function type, and
+                ;; the call cast to CljfJsxCljsComponent, which checks its props
+                (let [[rt c & more] args
+                      cast (first (ts-fn-value-args env [c]))]
+                  (if (identical? cast c)
+                    [segs args]
+                    [(map #(string/replace % "{CljfJsxComponent}" "{CljfJsxCljsComponent}") segs)
+                     (list* rt cast more)]))
+                [segs args])]
+          (emits (interleave (concat (map esm-rewrite-core-refs segs) (repeat nil))
+                             (concat args [nil]))))))))
 
 #?(:clj
    (defn with-core-cljs

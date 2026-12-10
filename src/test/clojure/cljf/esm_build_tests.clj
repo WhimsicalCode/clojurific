@@ -2431,7 +2431,21 @@
                                 (defn Label [] #x [:span \"x\"])
                                 (defn label-len [] (.-length (Label)))
                                 (defn rel-len [] (.-length (test.rel/el)))
-                                (defn nojsx-len [] (.-length (test.nojsx/el)))"
+                                (defn nojsx-len [] (.-length (test.nojsx/el)))
+                                (defn Tagged [^[{:label string :size [opt number]}] {:keys [label]}] label)
+                                (defn Open [^[{:label string & any}] {:keys [label]}] label)
+                                (defn Kw [^[{:mode [or :a :b] :children [opt any]}] {:keys [mode]}] mode)
+                                (defn ok-cljs [] [#x [Tagged {:label \"a\" :size 1 :data-wc \"x\"}] #x [Open {:label \"a\" :extra 1}]
+                                                  #x [Kw {:mode :a} \"child\"] #x [Kw {:mode (if (Label) :a :b)}]])
+                                (defn bad-cljs [] [#x [Tagged {:label 1}]
+                                   #x [Tagged {:lable \"a\"}]
+                                   #x [Tagged {}]
+                                   #x [Tagged {:label \"a\"} \"child\"]
+                                   #x [Open {:size 1}]
+                                   #x [Kw {:mode :c}]])
+                                (defn Nilable [^[? {:label string}] p] p)
+                                (defn bad-more [] [#x [Kw {:mode :a :on-chnage 1}]
+                                   #x [Nilable {:label 1}]])"
                                ms)
                              ;; a runtime relative to the namespace's source
                              (write-source! src 'test.rel
@@ -2478,14 +2492,17 @@
                     :ts-check {:tsc test-tsc :tsconfig (str (io/file ts "tsconfig.json"))}}))
       (testing "#x literals' props are checked as JSX's: a tag's against the runtime's intrinsic elements (hyphenated
                 attributes go anywhere, a misspelled tag fails), a function component's against its props (a generic
-                one's inferred); ClojureScript, class and overloaded components and custom elements aren't, nor are tags of a
-                runtime without JSX types; a namespace's relative runtime is its source's; a function returning an
+                one's inferred), a ClojureScript one's against its props param's map tag (closed unless it's open, its
+                keywords' values passed as they are); untagged ClojureScript, class and overloaded components and custom
+                elements aren't, nor are tags of a runtime without JSX types; a namespace's relative runtime is its source's; a function returning an
                 element is inferred to return its runtime's JSX.Element, in other namespaces too (any of a runtime
                 without JSX types)"
         (is (= [["test_jsx.cljs" 11 "TS2353"] ["test_jsx.cljs" 12 "TS2322"] ["test_jsx.cljs" 13 "TS2769"]
                 ["test_jsx.cljs" 14 "TS2769"] ["test_jsx.cljs" 15 "TS2769"] ["test_jsx.cljs" 16 "TS2345"]
                 ["test_jsx.cljs" 17 "TS2322"] ["test_jsx.cljs" 19 "TS2339"] ["test_jsx.cljs" 20 "TS2339"]
-                ["test_rel.cljs" 2 "TS2353"]]
+                ["test_jsx.cljs" 27 "TS2769"] ["test_jsx.cljs" 28 "TS2769"] ["test_jsx.cljs" 29 "TS2769"]
+                ["test_jsx.cljs" 30 "TS2769"] ["test_jsx.cljs" 31 "TS2769"] ["test_jsx.cljs" 32 "TS2769"]
+                ["test_jsx.cljs" 34 "TS2769"] ["test_jsx.cljs" 35 "TS2769"] ["test_rel.cljs" 2 "TS2353"]]
                (mapv (fn [[file line message]] [file line (re-find #"TS\d+" message)]) (sort @warnings)))
             (pr-str @warnings)))
       (testing "with :strict-null, a prop's nil is a prop left out (React's undefined)"
@@ -2497,7 +2514,9 @@
           (esm/build {:main 'test.jsx :output-dir (str (io/file dir "out-strict")) :watch-dirs [(str src)]
                       :ts-check {:tsc test-tsc :tsconfig (str (io/file ts "tsconfig.json")) :strict-null true}}))
         (is (= [["test_jsx.cljs" 11] ["test_jsx.cljs" 12] ["test_jsx.cljs" 13] ["test_jsx.cljs" 14] ["test_jsx.cljs" 15]
-                ["test_jsx.cljs" 16] ["test_jsx.cljs" 17] ["test_jsx.cljs" 19] ["test_jsx.cljs" 20] ["test_rel.cljs" 2]]
+                ["test_jsx.cljs" 16] ["test_jsx.cljs" 17] ["test_jsx.cljs" 19] ["test_jsx.cljs" 20]
+                ["test_jsx.cljs" 27] ["test_jsx.cljs" 28] ["test_jsx.cljs" 29] ["test_jsx.cljs" 30] ["test_jsx.cljs" 31]
+                ["test_jsx.cljs" 32] ["test_jsx.cljs" 34] ["test_jsx.cljs" 35] ["test_rel.cljs" 2]]
                (sort @warnings))))
       (testing "without :ts-check, the runtime's calls aren't cast"
         (binding [esm/*generated-sources* sources]

@@ -335,7 +335,11 @@
         ;; JSX.Element (CljfJsxElements, which cljf.esm.ts-check declares)
         call (with-meta (list* 'js* t args)
                (cond-> (assoc (pos form) :tag 'js)
-                 (string? m) (assoc ::ts-element (str "CljfJsxElements[" (pr-str m) "]"))))]
+                 (string? m) (assoc ::ts-element (str "CljfJsxElements[" (pr-str m) "]"))
+                 ;; a component's, whose var the compiler casts to its function
+                 ;; type, so that its props are checked against its params' tags
+                 ;; (cljs.compiler/emit* :js)
+                 (and m (not (keyword? (first form)))) (assoc ::ts-component true)))]
     (if (seq bindings)
       (with-meta (list 'let* bindings call) (assoc (pos form) :tag 'js))
       call)))

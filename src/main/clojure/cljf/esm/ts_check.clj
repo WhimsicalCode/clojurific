@@ -606,11 +606,15 @@
                       ;; the JSX.IntrinsicElements and JSX.Element of the
                       ;; runtimes the copies' #x literals call (cljf.jsx), or
                       ;; their functions return, any for one without (no
-                      ;; types, or types that don't export JSX)
+                      ;; types, or types that don't export JSX), and those of
+                      ;; the previous check's, which a watch's checks only some
+                      ;; copies of may still import through others' typedefs
                       runtimes (io/file root "jsx-runtimes.d.ts")
                       _        (spit runtimes
                                  (->> (keys checked)
                                       (mapcat #(map second (re-seq #"CljfJsx(?:Runtimes|Elements)\[(\"[^\"]*\")\]" (slurp %))))
+                                      (concat (when (.exists runtimes)
+                                                (map second (re-seq #"(?m)^    (\"[^\"]*\"): R\d+\.IntrinsicElements;" (slurp runtimes)))))
                                       (into (sorted-set))
                                       (map-indexed (fn [i m]
                                                      [(str "// @ts-ignore\nimport type { JSX as R" i " } from " m ";\n")

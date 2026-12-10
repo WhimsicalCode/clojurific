@@ -813,6 +813,18 @@ type Nilable<P> = {
     ? (K extends "style" ? { [S in keyof Exclude<P[K], undefined>]: Exclude<P[K], undefined>[S] | null } : P[K]) | null | undefined
     : P[K];
 };
+// a ClojureScript component's props, of its props param's map tag M: the
+// JavaScript object #x passes it, of the tag's keys (its keywords' fqns, as
+// #x names props) and their values' types, which #x passes as they are; any
+// other key too of an open map's (& any); any of an untyped param
+type JsxMapProps<M> = IsAny<M> extends true ? any
+  : M extends { __cljsMap?: infer T; __cljsClosed?: infer C }
+    ? (unknown extends C ? Exclude<T, undefined> & { [k: string]: any } : Exclude<T, undefined>)
+    : any;
+// the attributes a ClojureScript component's closed props take besides its
+// tag's: data-* and aria-*, not every hyphenated key, as its props are
+// kebab-case, whose misspellings would go anywhere
+type JsxCljsAttributes = { [k: `data-${string}`]: unknown; [k: `aria-${string}`]: unknown };
 // whether function type T has more than one call signature: matched
 // against two, a single one's are the same
 type Overloaded<T> =
@@ -852,5 +864,14 @@ declare global {
     // a function component's of its first parameter, inferred from the props
     // too, for a generic component's
     <P extends object>(type: (props: P, ...rest: any[]) => any, props: P & HyphenatedAttributes, key?: any): any;
+  }
+  // a #x literal's call with a ClojureScript component of a function type
+  // (cljs.compiler casts its var and the call): CljfJsxComponent's, and last,
+  // whose error TypeScript reports, one whose props param has a map tag
+  interface CljfJsxCljsComponent {
+    <T extends object | string>(type: T, props: T extends (...args: any[]) => any ? (Overloaded<T> extends true ? any : never) : any, key?: any): any;
+    <P extends object>(type: (props: P, ...rest: any[]) => any, props: P & HyphenatedAttributes, key?: any): any;
+    // (or nil: of a ^[? {...}] tag's)
+    <M extends CljsMap<any> | null | undefined>(type: (props: M, ...rest: any[]) => any, props: JsxMapProps<NonNullable<M>> & JsxCljsAttributes, key?: any): any;
   }
 }
