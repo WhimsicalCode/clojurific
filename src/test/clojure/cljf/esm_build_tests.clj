@@ -2427,22 +2427,28 @@
                                    #x [Button {}]
                                    #x [Button {:label \"a\" :onPres f}]
                                    #x [:divv {}]
-                                   #x [:div {:aria-busy 1}]])"
+                                   #x [:div {:aria-busy 1}]])
+                                (defn Label [] #x [:span \"x\"])
+                                (defn label-len [] (.-length (Label)))
+                                (defn rel-len [] (.-length (test.rel/el)))
+                                (defn nojsx-len [] (.-length (test.nojsx/el)))"
                                ms)
                              ;; a runtime relative to the namespace's source
                              (write-source! src 'test.rel
                                "(ns ^{:jsx-import-source \"./rt\"} test.rel)
-                                (defn bad [] #x [:b {:y 1}])"
+                                (defn bad [] #x [:b {:y 1}])
+                                (defn el [] #x [:b])"
                                ms)
                              ;; a runtime whose types don't export JSX
                              (write-source! src 'test.nojsx
                                "(ns ^{:jsx-import-source \"nojsx\"} test.nojsx)
 
-                                (defn ok [] #x [:div {:onClik 1}])"
+                                (defn ok [] #x [:div {:onClik 1}])
+                                (defn el [] #x [:div])"
                                ms)])
           ts       (doto (io/file dir "ts") .mkdirs)
           runtime  (fn [elements]
-                     (str (when elements (str "export namespace JSX { interface IntrinsicElements {" elements "} }\n"))
+                     (str (when elements (str "export namespace JSX { type Element = {jsx: true}; interface IntrinsicElements {" elements "} }\n"))
                           "export function jsx(type: any, props: unknown, key?: any): any;\n"
                           "export function jsxs(type: any, props: unknown, key?: any): any;\n"
                           "export const Fragment: (props: {children?: any}) => any;\n"))
@@ -2473,10 +2479,13 @@
       (testing "#x literals' props are checked as JSX's: a tag's against the runtime's intrinsic elements (hyphenated
                 attributes go anywhere, a misspelled tag fails), a function component's against its props (a generic
                 one's inferred); ClojureScript, class and overloaded components and custom elements aren't, nor are tags of a
-                runtime without JSX types; a namespace's relative runtime is its source's"
+                runtime without JSX types; a namespace's relative runtime is its source's; a function returning an
+                element is inferred to return its runtime's JSX.Element, in other namespaces too (any of a runtime
+                without JSX types)"
         (is (= [["test_jsx.cljs" 11 "TS2353"] ["test_jsx.cljs" 12 "TS2322"] ["test_jsx.cljs" 13 "TS2769"]
                 ["test_jsx.cljs" 14 "TS2769"] ["test_jsx.cljs" 15 "TS2769"] ["test_jsx.cljs" 16 "TS2345"]
-                ["test_jsx.cljs" 17 "TS2322"] ["test_rel.cljs" 2 "TS2353"]]
+                ["test_jsx.cljs" 17 "TS2322"] ["test_jsx.cljs" 19 "TS2339"] ["test_jsx.cljs" 20 "TS2339"]
+                ["test_rel.cljs" 2 "TS2353"]]
                (mapv (fn [[file line message]] [file line (re-find #"TS\d+" message)]) (sort @warnings)))
             (pr-str @warnings)))
       (testing "with :strict-null, a prop's nil is a prop left out (React's undefined)"
@@ -2488,7 +2497,7 @@
           (esm/build {:main 'test.jsx :output-dir (str (io/file dir "out-strict")) :watch-dirs [(str src)]
                       :ts-check {:tsc test-tsc :tsconfig (str (io/file ts "tsconfig.json")) :strict-null true}}))
         (is (= [["test_jsx.cljs" 11] ["test_jsx.cljs" 12] ["test_jsx.cljs" 13] ["test_jsx.cljs" 14] ["test_jsx.cljs" 15]
-                ["test_jsx.cljs" 16] ["test_jsx.cljs" 17] ["test_rel.cljs" 2]]
+                ["test_jsx.cljs" 16] ["test_jsx.cljs" 17] ["test_jsx.cljs" 19] ["test_jsx.cljs" 20] ["test_rel.cljs" 2]]
                (sort @warnings))))
       (testing "without :ts-check, the runtime's calls aren't cast"
         (binding [esm/*generated-sources* sources]

@@ -329,7 +329,13 @@
   "The form calling the JSX runtime for hiccup form, at its position."
   [env form]
   (let [[t args bindings] (element env form)
-        call (with-meta (list* 'js* t args) (assoc (pos form) :tag 'js))]
+        m    (ts-check-runtime env)
+        ;; :ts-check's type of the element, which a function returning it is
+        ;; inferred to return (cljs.analyzer/ts-body-tag): its runtime's
+        ;; JSX.Element (CljfJsxElements, which cljf.esm.ts-check declares)
+        call (with-meta (list* 'js* t args)
+               (cond-> (assoc (pos form) :tag 'js)
+                 (string? m) (assoc ::ts-element (str "CljfJsxElements[" (pr-str m) "]"))))]
     (if (seq bindings)
       (with-meta (list 'let* bindings call) (assoc (pos form) :tag 'js))
       call)))

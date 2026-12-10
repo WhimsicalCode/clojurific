@@ -603,20 +603,24 @@
                                                   (io/copy m (io/file (str (.getPath copy) ".map")))))
                                               [(canonical copy) {:ns ns :js js :source-file source-file}])))))
                                 own)
-                      ;; the JSX.IntrinsicElements of the runtimes the copies'
-                      ;; #x literals call (cljf.jsx), any for one without
-                      ;; (no types, or types that don't export JSX)
+                      ;; the JSX.IntrinsicElements and JSX.Element of the
+                      ;; runtimes the copies' #x literals call (cljf.jsx), or
+                      ;; their functions return, any for one without (no
+                      ;; types, or types that don't export JSX)
                       runtimes (io/file root "jsx-runtimes.d.ts")
                       _        (spit runtimes
                                  (->> (keys checked)
-                                      (mapcat #(map second (re-seq #"CljfJsxRuntimes\[(\"[^\"]*\")\]" (slurp %))))
+                                      (mapcat #(map second (re-seq #"CljfJsx(?:Runtimes|Elements)\[(\"[^\"]*\")\]" (slurp %))))
                                       (into (sorted-set))
                                       (map-indexed (fn [i m]
                                                      [(str "// @ts-ignore\nimport type { JSX as R" i " } from " m ";\n")
-                                                      (str "    " m ": R" i ".IntrinsicElements;\n")]))
+                                                      (str "    " m ": R" i ".IntrinsicElements;\n")
+                                                      (str "    " m ": R" i ".Element;\n")]))
                                       (#(str (string/join (map first %))
                                              "declare global {\n  interface CljfJsxRuntimes {\n"
                                              (string/join (map second %))
+                                             "  }\n  interface CljfJsxElements {\n"
+                                             (string/join (map last %))
                                              "  }\n}\nexport {};\n"))))
                       ;; :strict-null's namespaces, checked by a program of their own
                       strict  (let [ts (:ts-check opts)] (when (map? ts) (:strict-null ts)))

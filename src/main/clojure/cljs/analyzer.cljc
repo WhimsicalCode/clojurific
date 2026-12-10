@@ -2243,6 +2243,9 @@ x                          (not (contains? ret :info)))
                                   (= 'cljf.esm/in (first tag)) [::tag tag]
                                   same-ns? [::tag tag]
                                   :else [::tag ['cljf.esm/in (:ns info) tag]])))))
+                  ;; a #x literal's element (cljf.jsx's element-form)
+                  :js (when-let [t (:cljf.jsx/ts-element (meta (:form ast)))]
+                        [::tag ['ts t]])
                   nil))
         ;; a type form without nil: a [? T]'s T, an or's other members
         some-type (fn some-type [t]

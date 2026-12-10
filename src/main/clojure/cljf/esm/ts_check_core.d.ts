@@ -838,8 +838,10 @@ declare global {
   // a #x literal's call of its JSX runtime's jsx or jsxs (cljf.jsx/x casts
   // it): CljfJsxTag of a tag's, I the runtime's JSX.IntrinsicElements
   // (CljfJsxRuntimes, which cljf.esm.ts-check declares), CljfJsxComponent
-  // of a component's
+  // of a component's. CljfJsxElements is the runtime's JSX.Element, the
+  // type of a function returning one (cljs.analyzer/ts-body-tag)
   interface CljfJsxRuntimes {}
+  interface CljfJsxElements {}
   type CljfJsxTag<I> = <const T extends string>(type: T, props: JsxTagProps<I, T>, key?: any) => any;
   interface CljfJsxComponent {
     // a ClojureScript value (any), a class component (its props aren't
