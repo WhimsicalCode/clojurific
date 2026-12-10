@@ -1236,6 +1236,31 @@
              (when-let [r (if (ana/ts-guard? ret) "boolean" (ts-var-type env info ret))]
                (str "((...args: any[]) => " r ")"))))))))
 
+(defn- ts-no-params-component?
+  "For :ts-check, whether arg, a #x literal's component, is a var of a
+  ClojureScript function without params (single-arity, not variadic, not
+  dynamic), which takes no props, or a var of a component of no params'
+  tags (:cljf.jsx/params [], see ts-component-params)."
+  [{:keys [op info]}]
+  (and (= :var op) (not (:dynamic info)) (not= 'cljs.core (:ns info))
+       (or (= [] (:cljf.jsx/params info))
+           (and (:fn-var info) (not (:variadic? info))
+                (= [[]] (mapv vec (:method-params info)))))))
+
+(defn- ts-component-params
+  "For :ts-check, the function type of arg, a #x literal's component, when
+  it's a var marked with the type tags of the params of the function it's a
+  component of, ^{:cljf.jsx/params [tag]}, as React's memo of one (a value
+  that isn't a function): its props param's, of the tag resolved in the
+  var's namespace. nil without a tag of a props param."
+  [env {:keys [op info]}]
+  #?(:clj
+     (when (and (= :var op) (not (:dynamic info)))
+       (let [params (:cljf.jsx/params info)]
+         (when-let [tag (when (vector? params) (first params))]
+           (when-let [t (ts-var-type env info tag)]
+             (str "((p0: " t ") => any)")))))))
+
 (defn- ts-fn-value-args
   "For :ts-check, args of a call: each of a var of a tagged fn cast to its
   function type (ts-fn-value-type), so that the callee, a JavaScript
@@ -3374,10 +3399,16 @@
                 ;; a #x literal's call of its JSX runtime with a component, its
                 ;; second arg: a tagged fn's var cast to its function type, and
                 ;; the call cast to CljfJsxCljsComponent, which checks its props
+                ;; (CljfJsxCljsNoProps of a component without params)
                 (let [[rt c & more] args
-                      cast (first (ts-fn-value-args env [c]))]
-                  (if (identical? cast c)
-                    [segs args]
+                      cast (if-let [t (ts-component-params env c)]
+                             #(emits "/** @type {" t "} */ (" c ")")
+                             (first (ts-fn-value-args env [c])))]
+                  (cond
+                    (ts-no-params-component? c)
+                    [(map #(string/replace % "{CljfJsxComponent}" "{CljfJsxCljsNoProps}") segs) args]
+                    (identical? cast c) [segs args]
+                    :else
                     [(map #(string/replace % "{CljfJsxComponent}" "{CljfJsxCljsComponent}") segs)
                      (list* rt cast more)]))
                 [segs args])]

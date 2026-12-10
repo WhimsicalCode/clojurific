@@ -2575,7 +2575,11 @@ x                          (not (contains? ret :info)))
             ;; remove actual test metadata, as it includes non-valid EDN and
             ;; cannot be present in analysis cached to disk - David
             (cond-> sym-meta
-              (:test sym-meta) (assoc :test true))
+              (:test sym-meta) (assoc :test true)
+              ;; a component's params' tags (cljs.compiler/ts-component-params),
+              ;; with their [ret f]s' returns, as :cljf.esm/ts-params's
+              (vector? (:cljf.jsx/params sym-meta))
+              (update :cljf.jsx/params (fn [tags] (mapv #(when % (ts-ret-tags env % var-name)) tags))))
             {:meta (-> sym-meta
                        (dissoc :test)
                        (update-in [:file]

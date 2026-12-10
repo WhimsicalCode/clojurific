@@ -874,4 +874,11 @@ declare global {
     // (or nil: of a ^[? {...}] tag's)
     <M extends CljsMap<any> | null | undefined>(type: (props: M, ...rest: any[]) => any, props: JsxMapProps<NonNullable<M>> & JsxCljsAttributes, key?: any): any;
   }
+  // a #x literal's call with a ClojureScript component without params, which
+  // takes no props, as TSX's: data-* and aria-* only. Its own type, not an
+  // overload of CljfJsxCljsComponent's, whose function of a param a function
+  // of none is too. Any type: the compiler tells the component takes no
+  // props, which a var marked :cljf.jsx/params [] of a value of a function
+  // of props (React's memo of one) can't be cast to
+  type CljfJsxCljsNoProps = (type: any, props: JsxCljsAttributes, key?: any) => any;
 }

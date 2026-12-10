@@ -53,7 +53,12 @@
       (is (= #{"test_a.cljs"} (build "(ns test.a) (defn f [x] (inc x))" after))))
     (testing "a changed its api: b calls f's arity directly (:static-fns)"
       (is (= #{"test_a.cljs" "test_b.cljs"} (build "(ns test.a) (defn f ([x] x) ([x y] y))" (+ after 1000))))
-      (is (string/includes? (output dir 'test.b) "cljs$core$IFn$_invoke$arity$1(")))))
+      (is (string/includes? (output dir 'test.b) "cljs$core$IFn$_invoke$arity$1(")))
+    (testing "a changed a component's params' tags (:cljf.jsx/params), which b's #x calls are checked against"
+      (build "(ns test.a) (defn f ([x] x) ([x y] y)) (def ^{:cljf.jsx/params []} C nil)" (+ after 2000))
+      (is (= #{"test_a.cljs" "test_b.cljs"}
+             (build "(ns test.a) (defn f ([x] x) ([x y] y)) (def ^{:cljf.jsx/params [[{:label string}]]} C nil)"
+                    (+ after 3000)))))))
 
 (deftest watch-recompiles-in-dependency-order
   (let [dir     (temp-dir)
@@ -2436,7 +2441,7 @@
           src      (doto (io/file dir "src") .mkdirs)
           ms       (- (System/currentTimeMillis) 60000)
           sources  (into {} [(write-source! src 'test.jsx
-                               "(ns test.jsx (:require [\"my-ui\" :refer [Button Gen Cls Poly]] [test.rel] [test.nojsx]))
+                               "(ns test.jsx (:require [\"my-ui\" :refer [Button Gen Cls Poly Memo]] [test.rel] [test.nojsx]))
                                 (defn Mine [props] (.-x props))
                                 (defn ok [f r]
                                   [#x [:div.a {:onClick f :data-wc \"x\" :aria-busy true :hx-get \"/x\"} \"hi\" [:span]]
@@ -2454,6 +2459,7 @@
                                    #x [:divv {}]
                                    #x [:div {:aria-busy 1}]])
                                 (defn Label [] #x [:span \"x\"])
+                                (defn Bare [] (when (Label) #x [:span]))
                                 (defn label-len [] (.-length (Label)))
                                 (defn rel-len [] (.-length (test.rel/el)))
                                 (defn nojsx-len [] (.-length (test.nojsx/el)))
@@ -2461,7 +2467,8 @@
                                 (defn Open [^[{:label string & any}] {:keys [label]}] label)
                                 (defn Kw [^[{:mode [or :a :b] :children [opt any]}] {:keys [mode]}] mode)
                                 (defn ok-cljs [] [#x [Tagged {:label \"a\" :size 1 :data-wc \"x\"}] #x [Open {:label \"a\" :extra 1}]
-                                                  #x [Kw {:mode :a} \"child\"] #x [Kw {:mode (if (Label) :a :b)}]])
+                                                  #x [Kw {:mode :a} \"child\"] #x [Kw {:mode (if (Label) :a :b)}]
+                                                  #x [Label] #x [Label {:data-wc \"x\" :key 1}] #x [Bare]])
                                 (defn bad-cljs [] [#x [Tagged {:label 1}]
                                    #x [Tagged {:lable \"a\"}]
                                    #x [Tagged {}]
@@ -2472,7 +2479,15 @@
                                 (defn bad-more [f] [#x [Kw {:mode :a :on-chnage 1}]
                                    #x [Nilable {:label 1}]
                                    #x [:div {:style (when f {:topp 1})}]
-                                   #x [:div {:style (cond (not f) {:top 1} :else {:lft 2})}]])"
+                                   #x [:div {:style (cond (not f) {:top 1} :else {:lft 2})}]
+                                   #x [Label {:label 1}]
+                                   #x [Bare {} \"child\"]])
+                                (def ^{:cljf.jsx/params []} Wrapped (identity Label))
+                                (defn wrapped [] [#x [Wrapped] #x [Wrapped {:x 1}]])
+                                (def ^{:cljf.jsx/params [[{:label string}]]} WrappedTagged (identity Tagged))
+                                (defn wrapped-tagged [] [#x [WrappedTagged {:label \"a\"}] #x [WrappedTagged {:label 1}]])
+                                (def ^{:cljf.jsx/params []} WrappedMemo Memo)
+                                (defn wrapped-memo [] [#x [WrappedMemo] #x [WrappedMemo {:x 1}]])"
                                ms)
                              ;; a runtime relative to the namespace's source
                              (write-source! src 'test.rel
@@ -2505,6 +2520,7 @@
                           "export function Gen<V>(props: {items: V[]; render: (v: V) => string}): any { return null; }\n"
                           "export class Cls { constructor(props: {label: string}) {} }\n"
                           ;; a polymorphic component, as MUI's
+                          "export declare const Memo: {(props: {}): any; readonly $$typeof: symbol};\n"
                           "export declare const Poly: {<C extends string>(props: {component: C; href?: string}): any; (props: {label: string}): any};\n"))
           _        (spit (io/file ts "tsconfig.json")
                      (str "{\"compilerOptions\": {\"paths\": {\"my-ui\": [\"./my-ui.ts\"],"
@@ -2520,16 +2536,18 @@
       (testing "#x literals' props are checked as JSX's: a tag's against the runtime's intrinsic elements (hyphenated
                 attributes go anywhere, a misspelled tag fails), a function component's against its props (a generic
                 one's inferred), a ClojureScript one's against its props param's map tag (closed unless it's open, its
-                keywords' values passed as they are); untagged ClojureScript, class and overloaded components and custom
+                keywords' values passed as they are), one without params taking none, as does a var marked :cljf.jsx/params [] (of React's memo's type too), one marked with a props tag taking its; untagged ClojureScript, class and overloaded components and custom
                 elements aren't, nor are tags of a runtime without JSX types; a namespace's relative runtime is its source's; a function returning an
                 element is inferred to return its runtime's JSX.Element, in other namespaces too (any of a runtime
                 without JSX types)"
         (is (= [["test_jsx.cljs" 11 "TS2353"] ["test_jsx.cljs" 12 "TS2322"] ["test_jsx.cljs" 13 "TS2769"]
                 ["test_jsx.cljs" 14 "TS2769"] ["test_jsx.cljs" 15 "TS2769"] ["test_jsx.cljs" 16 "TS2345"]
-                ["test_jsx.cljs" 17 "TS2322"] ["test_jsx.cljs" 19 "TS2339"] ["test_jsx.cljs" 20 "TS2339"]
-                ["test_jsx.cljs" 27 "TS2769"] ["test_jsx.cljs" 28 "TS2769"] ["test_jsx.cljs" 29 "TS2769"]
-                ["test_jsx.cljs" 30 "TS2769"] ["test_jsx.cljs" 31 "TS2769"] ["test_jsx.cljs" 32 "TS2769"]
-                ["test_jsx.cljs" 34 "TS2769"] ["test_jsx.cljs" 35 "TS2769"] ["test_jsx.cljs" 36 "TS2353"] ["test_jsx.cljs" 37 "TS2353"]
+                ["test_jsx.cljs" 17 "TS2322"] ["test_jsx.cljs" 20 "TS2339"] ["test_jsx.cljs" 21 "TS2339"]
+                ["test_jsx.cljs" 29 "TS2769"] ["test_jsx.cljs" 30 "TS2769"] ["test_jsx.cljs" 31 "TS2769"]
+                ["test_jsx.cljs" 32 "TS2769"] ["test_jsx.cljs" 33 "TS2769"] ["test_jsx.cljs" 34 "TS2769"]
+                ["test_jsx.cljs" 36 "TS2769"] ["test_jsx.cljs" 37 "TS2769"] ["test_jsx.cljs" 38 "TS2353"] ["test_jsx.cljs" 39 "TS2353"]
+                ["test_jsx.cljs" 40 "TS2353"] ["test_jsx.cljs" 41 "TS2353"] ["test_jsx.cljs" 43 "TS2353"]
+                ["test_jsx.cljs" 45 "TS2769"] ["test_jsx.cljs" 47 "TS2353"]
                 ["test_rel.cljs" 2 "TS2353"]]
                (mapv (fn [[file line message]] [file line (re-find #"TS\d+" message)]) (sort @warnings)))
             (pr-str @warnings)))
@@ -2542,9 +2560,10 @@
           (esm/build {:main 'test.jsx :output-dir (str (io/file dir "out-strict")) :watch-dirs [(str src)]
                       :ts-check {:tsc test-tsc :tsconfig (str (io/file ts "tsconfig.json")) :strict-null true}}))
         (is (= [["test_jsx.cljs" 11] ["test_jsx.cljs" 12] ["test_jsx.cljs" 13] ["test_jsx.cljs" 14] ["test_jsx.cljs" 15]
-                ["test_jsx.cljs" 16] ["test_jsx.cljs" 17] ["test_jsx.cljs" 19] ["test_jsx.cljs" 20]
-                ["test_jsx.cljs" 27] ["test_jsx.cljs" 28] ["test_jsx.cljs" 29] ["test_jsx.cljs" 30] ["test_jsx.cljs" 31]
-                ["test_jsx.cljs" 32] ["test_jsx.cljs" 34] ["test_jsx.cljs" 35] ["test_jsx.cljs" 36] ["test_jsx.cljs" 37] ["test_rel.cljs" 2]]
+                ["test_jsx.cljs" 16] ["test_jsx.cljs" 17] ["test_jsx.cljs" 20] ["test_jsx.cljs" 21]
+                ["test_jsx.cljs" 29] ["test_jsx.cljs" 30] ["test_jsx.cljs" 31] ["test_jsx.cljs" 32] ["test_jsx.cljs" 33]
+                ["test_jsx.cljs" 34] ["test_jsx.cljs" 36] ["test_jsx.cljs" 37] ["test_jsx.cljs" 38] ["test_jsx.cljs" 39]
+                ["test_jsx.cljs" 40] ["test_jsx.cljs" 41] ["test_jsx.cljs" 43] ["test_jsx.cljs" 45] ["test_jsx.cljs" 47] ["test_rel.cljs" 2]]
                (sort @warnings))))
       (testing "without :ts-check, the runtime's calls aren't cast"
         (binding [esm/*generated-sources* sources]

@@ -464,7 +464,8 @@
     (map (fn [[sym v]]
            [sym (-> (select-keys v [:fn-var :variadic? :max-fixed-arity :dynamic
                                     :protocol-symbol :protocol :cljf.esm/ts-returns :cljf.esm/ts-params
-                                    :cljf.esm/ts-keyword :cljf.esm/js-value :cljf.esm/ts-reads])
+                                    :cljf.esm/ts-keyword :cljf.esm/js-value :cljf.esm/ts-reads
+                                    :cljf.jsx/params])
                     ;; arities, param names differ between compiles (gensyms)
                     (assoc :arities (map count (:method-params v))))]))
     (:defs ns-analysis)))
