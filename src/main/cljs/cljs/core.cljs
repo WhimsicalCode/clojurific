@@ -1519,6 +1519,18 @@
   (-hash [o]
     (hash (.toString o))))
 
+;; A BigInt is a primitive, = to another of its value (===), so it hashes
+;; by value: one of a safe integer's value as the number does, a larger
+;; one by its digits. As default's, -hash was goog/getUid, which has no
+;; property of a primitive to keep the id in.
+(extend-type bigint
+  IHash
+  (-hash [o]
+    (let [n (js/Number o)]
+      (if (.isSafeInteger js/Number n)
+        (hash n)
+        (hash (.toString o))))))
+
 ;;this is primitive because & emits call to array-seq
 (defn inc
   "Returns a number one greater than num."
@@ -2612,7 +2624,8 @@ reduces them without incurring seq initialization"
    (-compare x y)
 
    :else
-   (if (and (or (string? x) (array? x) (true? x) (false? x))
+   (if (and (or (string? x) (array? x) (true? x) (false? x)
+                (identical? "bigint" (js* "typeof ~{}" x)))
             (identical? (type x) (type y)))
      (garray/defaultCompare x y)
      (throw (js/Error. (str_ "Cannot compare " x " to " y))))))
