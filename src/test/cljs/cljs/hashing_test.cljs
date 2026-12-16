@@ -111,3 +111,19 @@
       (is (not (== (hash s) (hash (.for js/Symbol "bar")))))
       (let [m {s 2}]
         (is (== 2 (get m s)))))))
+
+(deftest test-bigint-hash
+  (testing "a BigInt hashes by its value"
+    (let [big "12345678901234567890"]
+      (is (== (hash (js/BigInt big)) (hash (js/BigInt big))))
+      (is (== (hash (js/BigInt 42)) (hash (js/BigInt 42))))
+      (is (not (== (hash (js/BigInt big)) (hash (js/BigInt "12345678901234567891")))))
+      (is (== (hash 42) (hash (js/BigInt 42))) "a safe integer's as the number's")))
+  (testing "in hash maps and sets"
+    (let [k (js/BigInt "12345678901234567890")
+          m {k :a (js/BigInt 1) :b}]
+      (is (= :a (get m (js/BigInt "12345678901234567890"))))
+      (is (= :b (get m (js/BigInt 1))))
+      (is (nil? (get m 1)) "the number isn't the BigInt")
+      (is (= 2 (count (conj #{(js/BigInt 7)} (js/BigInt 7) (js/BigInt 8)))))
+      (is (contains? (into #{} (map js/BigInt) (range 100)) (js/BigInt 99))))))

@@ -1833,6 +1833,19 @@
   (is (thrown-with-msg? js/Error #"Cannot compare f151d12d-7bd5-4409-9352-5900ee07baf7 to a"
         (compare (uuid "f151d12d-7bd5-4409-9352-5900ee07baf7") "a"))))
 
+(deftest test-bigint-compare
+  (let [b js/BigInt]
+    (is (= -1 (compare (b 1) (b 2))))
+    (is (= 1 (compare (b "12345678901234567891") (b "12345678901234567890"))))
+    (is (= 0 (compare (b "12345678901234567890") (b "12345678901234567890"))))
+    (is (= -1 (compare nil (b 1))))
+    (is (= ["-3" "0" "9007199254740993" "12345678901234567890"]
+           (map str (sort [(b "12345678901234567890") (b 0) (b "9007199254740993") (b -3)]))))
+    (is (= [(b 1) (b 2)] (vec (sorted-set (b 2) (b 1) (b 2)))))
+    (is (thrown-with-msg? js/Error #"Cannot compare 1 to 1"
+          (compare (b 1) 1))
+        "a BigInt isn't = to a number, and isn't compared with one")))
+
 (deftest test-cljs-3202
   (is (= :/ (keyword "/")))
   (is (= (hash :/) (hash (keyword "/")))))
