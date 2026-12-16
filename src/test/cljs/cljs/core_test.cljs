@@ -1192,6 +1192,22 @@
 (defprotocol IFooBar
   (a-method [t]))
 
+(defprotocol IReservedMethod
+  (delete [this x]))
+
+(deftype ReservedMethod []
+  IReservedMethod
+  (delete [_ x] [:deleted x]))
+
+(defn- delete-hinted [^ReservedMethod r x]
+  (delete r x))
+
+(deftest test-reserved-protocol-method-hinted-call
+  (testing "a type hinted call of a method named as a reserved word, which
+            :static-fns emits as a direct call of the method's property"
+    (is (= [:deleted 1] (delete (ReservedMethod.) 1)))
+    (is (= [:deleted 2] (delete-hinted (ReservedMethod.) 2)))))
+
 (deftest test-cljs-1451
   (is (= "foobar" (a-method (reify
                               IFooBar

@@ -2688,8 +2688,10 @@
        (emits "((" (first args) ").length)")
 
        proto?
-       (let [pimpl (str (munge (protocol-prefix protocol))
-                        (munge (name (:name info))) "$arity$" (count args))]
+       ;; munged whole, as deftype and extend-type name the property: a
+       ;; method named as a reserved word (delete) isn't renamed (delete$)
+       (let [pimpl (munge (str (protocol-prefix protocol)
+                               (name (:name info)) "$arity$" (count args)))]
          (emits (first args) "." pimpl "(" (comma-sep (cons "null" (rest args))) ")"))
 
        keyword?
